@@ -1,14 +1,14 @@
-import socket
 import os
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
-from starlette.responses import JSONResponse
+from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+
+from dotenv import load_dotenv
 
 from routers import router as api_router
+
+load_dotenv()
 
 app = FastAPI()
 
@@ -20,9 +20,14 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 app.include_router(api_router)
 
 # Session middleware
+SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY")
+if not SESSION_SECRET_KEY:
+    raise RuntimeError("SESSION_SECRET_KEY must be set")
+
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.getenv("SESSION_SECRET_KEY", "default_dev_key"),
+    secret_key=SESSION_SECRET_KEY,
+    same_site="lax",
     max_age=60 * 60 * 24 * 15
 )
 

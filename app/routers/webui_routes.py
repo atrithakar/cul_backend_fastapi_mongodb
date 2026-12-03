@@ -1,45 +1,75 @@
 import os
 import shutil
-import json
-from fastapi import APIRouter, HTTPException, Depends, Request, Form
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+import tempfile
 from secrets import token_hex
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from starlette.responses import JSONResponse
-from starlette.middleware.sessions import SessionMiddleware
-from werkzeug.security import check_password_hash, generate_password_hash
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from database import get_database, get_next_sequence_value
-from models import User, Module
 from rapidfuzz import process
-from .checksum_utils import generate_module_checksum, generate_checksums_for_new_versions
-from .normalize_line_endings import normalize_line_endings
+from starlette.responses import JSONResponse
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import storage
+from database import get_database, get_next_sequence_value
+from repository import clone, module_name_from_url, prepare_module, remove_tree
 
 router = APIRouter()
 templates = Jinja2Templates(directory="templates")
 
-BASE_DIR = "c_cpp_modules"
+DEMO_EMAIL = "test@cul.com"
+DEMO_ERROR = "This is a demo account, it is read-only."
 
+# (email, repository URL) -> verification code
 temp_link_code_map = {}
 
-def handle_remove_readonly(func, path, exc_info):
-    '''
-    This function removes the read-only attribute from a file or directory and then calls the provided function.
 
-    Args:
-        func (function): The function to call.
-        path (str): The path to the file or directory.
-        exc_info (tuple): The exception information.
+def page(request: Request, template: str, **context):
+    return templates.TemplateResponse(template, {"request": request, **context})
 
-    Returns:
-        None
 
-    Raises:
-        None
-    '''
-    import stat
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
+def to_login():
+    return RedirectResponse(url="/", status_code=303)
+
+
+async def profile_page(request: Request, db, **context):
+    email = request.session.get("email")
+    profile = await db["users"].find_one({"email": email})
+    modules = await db["modules"].find({"associated_user": email}).to_list(None)
+    return page(request, "profile.html", profile=profile, modules=modules, **context)
+
+
+async def owned_module(request: Request, db, module_id: int):
+    """Returns (module, None) if the user may modify it, else (None, error message)."""
+    email = request.session.get("email")
+    if email == DEMO_EMAIL:
+        return None, DEMO_ERROR
+    module = await db["modules"].find_one({"module_id": module_id})
+    if not module or module.get("associated_user") != email:
+        return None, "Module not found"
+    return module, None
+
+
+def fetch_into_store(url: str, module_name: str, verify_code: str = None):
+    """Clones into a temporary folder and replaces the stored module only if every check passes."""
+    os.makedirs(storage.BASE_DIR, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=".") as workspace:
+        fresh = os.path.join(workspace, module_name)
+        clone(url, fresh)
+        if verify_code is not None:
+            verify_path = os.path.join(fresh, "cul_verify.txt")
+            if not os.path.isfile(verify_path):
+                raise ValueError("cul_verify.txt not found")
+            with open(verify_path, "r", encoding="utf-8") as f:
+                if f.read().strip() != verify_code:
+                    raise ValueError("Verification code mismatch")
+        prepare_module(fresh)
+        remove_tree(os.path.join(fresh, ".git"))
+        target = os.path.join(storage.BASE_DIR, module_name)
+        remove_tree(target)
+        shutil.move(fresh, target)
+
 
 @router.get("/", response_class=HTMLResponse)
 async def login_page(request: Request):
@@ -216,7 +246,7 @@ async def main_page_search(request: Request, module_name: str = Form(...)):
     if not request.session.get("email"):
         return RedirectResponse(url="/", status_code=303)
     
-    available_modules = [d for d in os.listdir(BASE_DIR) if os.path.isdir(os.path.join(BASE_DIR, d))]
+    available_modules = [d for d in os.listdir(storage.BASE_DIR) if os.path.isdir(os.path.join(storage.BASE_DIR, d))] if os.path.isdir(storage.BASE_DIR) else []
     all_matches = process.extract(module_name, available_modules, limit=None)
     matched_modules = [match[0] for match in all_matches if match[1] > 70]
     
@@ -225,11 +255,10 @@ async def main_page_search(request: Request, module_name: str = Form(...)):
 
     if matched_modules:
         for module_name in matched_modules:
-            versions_json = os.path.join(BASE_DIR, module_name, 'versions.json')
+            versions_json = os.path.join(storage.BASE_DIR, module_name, 'versions.json')
             if os.path.exists(versions_json):
-                with open(versions_json, 'r') as file:
-                    module_versions = json.load(file)
-                    module_versions_dict[module_name] = [item['version'] for item in module_versions.get('versions', [])]
+                module_versions = storage.read_versions(module_name)
+                module_versions_dict[module_name] = [item['version'] for item in module_versions.get('versions', [])]
             else:
                 error = "Some modules were found, but versions could not be loaded."
         return templates.TemplateResponse("main_page.html", {"request": request, "module_versions": module_versions_dict, "error": error})
@@ -260,190 +289,90 @@ async def upload_modules_page(request: Request):
 
 
 @router.post("/generate_code")
-async def generate_code(data: dict):
-    '''
-    This function generates a temporary verification code for the provided GitHub repository link.
-
-    Args:
-        data (dict): A dictionary containing the GitHub repository link.
-
-    Returns:
-        JSONResponse: A JSON response containing the generated verification code if the link is valid.
-        JSONResponse: A JSON response with an error message if the link is invalid.
-
-    Raises:
-        None
-    '''
-    github_repo_link = data.get("github_repo_link")
-    if not github_repo_link or not github_repo_link.startswith("https://github.com/"):
+async def generate_code(request: Request, data: dict):
+    """Generates a temporary code that proves the user can write to the repository."""
+    email = request.session.get("email")
+    if not email:
+        return JSONResponse(status_code=401, content={"error": "Login required"})
+    if email == DEMO_EMAIL:
+        return JSONResponse(status_code=403, content={"error": DEMO_ERROR})
+    link = data.get("github_repo_link")
+    if not isinstance(link, str) or not module_name_from_url(link):
         return JSONResponse(status_code=400, content={"error": "Invalid GitHub link"})
-    
-    code = token_hex(32)  # 256-bit hex string
-    temp_link_code_map[github_repo_link] = code
+
+    code = token_hex(32)
+    temp_link_code_map[(email, link)] = code
     return {"generated_code": code}
+
 
 @router.post("/upload_modules", response_class=HTMLResponse)
 async def upload_modules_webui(request: Request, github_repo_link: str = Form(...), db: AsyncIOMotorDatabase = Depends(get_database)):
-    '''
-    This function handles the upload of a CUL module via the Web UI. It verifies that the user is logged in, ensures the module does not already exist,
-    and validates ownership of the GitHub repository through a temporary verification code mechanism.
+    """Adds a new module from a GitHub repository whose ownership has been verified."""
+    email = request.session.get("email")
+    if not email:
+        return to_login()
 
-    - Verifies session, checks for duplicate module, and ensures a verification code was generated.
-    - Clones the GitHub repo and confirms presence of `versions.json` and `cul_verify.txt`.
-    - Validates the code in `cul_verify.txt` against the generated one.
-    - Generates checksum, inserts module into DB, and cleans up on failure.
+    def fail(message):
+        return page(request, "upload_modules.html", error=message)
 
-    Args:
-        request (Request): The HTTP request object containing user session data.
-        github_repo_link (str): The GitHub repository link provided by the user.
-        db (AsyncIOMotorDatabase): The MongoDB database object used for inserting module data.
-
-    Returns:
-        HTMLResponse: Rendered upload page with an error message if verification fails or module already exists.
-        RedirectResponse: Redirect to the main page upon successful module upload.
-
-    Raises:
-        Exception: If any of the required files are missing, verification code does not match, or cloning fails.
-    '''
-    if not request.session.get("email"):
-        return RedirectResponse(url="/", status_code=303)
-
-    module_name = github_repo_link.split('/')[-1]
-    module_folder = os.path.join(BASE_DIR, module_name)
-
+    if email == DEMO_EMAIL:
+        return fail(DEMO_ERROR)
+    module_name = module_name_from_url(github_repo_link)
+    if not module_name:
+        return fail("Invalid GitHub link")
     if await db["modules"].find_one({"module_name": module_name}):
-        return templates.TemplateResponse("upload_modules.html", {"request": request, "error": "Module already exists"})
-
-    if github_repo_link not in temp_link_code_map:
-        return templates.TemplateResponse("upload_modules.html", {"request": request, "error": "Repository verification code not generated for this link"})
-
-    expected_code = temp_link_code_map[github_repo_link]
-
-    cloned_status = os.system(f"git clone {github_repo_link} {module_folder}")
-    if cloned_status != 0:
-        return templates.TemplateResponse("upload_modules.html", {"request": request, "error": "Error cloning the repository"})
-    
-    # Normalize line endings in the cloned files
-    for root, dirs, files in os.walk(module_folder):
-        for file in files:
-            file_path = os.path.join(root, file)
-            normalize_line_endings(file_path)
+        return fail("Module already exists")
+    code = temp_link_code_map.get((email, github_repo_link))
+    if not code:
+        return fail("Repository verification code not generated for this link")
 
     try:
-        if not os.path.exists(os.path.join(module_folder, "versions.json")):
-            raise Exception("versions.json not found")
+        fetch_into_store(github_repo_link, module_name, verify_code=code)
+    except (ValueError, HTTPException) as e:
+        return fail(getattr(e, "detail", str(e)))
 
-        verify_path = os.path.join(module_folder, "cul_verify.txt")
-        if not os.path.exists(verify_path):
-            raise Exception("cul_verify.txt not found")
-
-        with open(verify_path, "r") as f:
-            user_code = f.read().strip()
-
-        if user_code != expected_code:
-            raise Exception("Verification code mismatch")
-
-        hash_success_status = generate_module_checksum(module_folder)
-        if not hash_success_status:
-            raise Exception("Error generating checksum")
-
-        module_id = await get_next_sequence_value("module_id")
-        module_doc = {
-            "module_id": module_id,
-            "module_name": module_name,
-            "module_url": github_repo_link,
-            "associated_user": request.session.get("email")
-        }
-        await db["modules"].insert_one(module_doc)
-
-        del temp_link_code_map[github_repo_link]
-
-        return RedirectResponse(url="/main_page", status_code=303)
-
-    except Exception as e:
-        shutil.rmtree(module_folder, onexc=handle_remove_readonly)
-        return templates.TemplateResponse("upload_modules.html", {"request": request, "error": str(e)})
+    await db["modules"].insert_one({
+        "module_id": await get_next_sequence_value("module_id"),
+        "module_name": module_name,
+        "module_url": github_repo_link,
+        "associated_user": email,
+    })
+    del temp_link_code_map[(email, github_repo_link)]
+    return RedirectResponse(url="/main_page", status_code=303)
 
 
-@router.get("/delete_module/{module_id}", response_class=HTMLResponse)
+@router.post("/delete_module/{module_id}", response_class=HTMLResponse)
 async def delete_module_webui(request: Request, module_id: int, db: AsyncIOMotorDatabase = Depends(get_database)):
-    '''
-    This function deletes the module from the database and the filesystem of the server.
-    If the user is not logged in, it redirects to the login page.
-    If the email of the current user does not match the associated_user of the module, it returns an error message.
-
-    Args:
-        request (Request): The request object.
-        module_id (int): The module_id of the module to delete.
-        db (AsyncIOMotorDatabase): The database object.
-
-    Returns:
-        HTMLResponse: The HTML response containing the profile page with an error message if the module is not found.
-        HTMLResponse: The HTML response containing the profile page with the modules if the module is deleted successfully.
-
-    Raises:
-        None
-    '''
+    """Deletes a module owned by the logged in user."""
     if not request.session.get("email"):
-        return RedirectResponse(url="/", status_code=303)
+        return to_login()
+    module, error = await owned_module(request, db, module_id)
+    if error:
+        return await profile_page(request, db, error=error)
 
-    module = await db["modules"].find_one({"module_id": module_id})
-
-    if not module:
-        return templates.TemplateResponse("profile.html", {"request": request, "error": "Module not found"})
-
-    if request.session.get("email") != module.get("associated_user"):
-        return templates.TemplateResponse("index.html", {"request": request, "error": "You are not authorized to delete this module"})
-    
-    module_path = os.path.join(BASE_DIR, module['module_name'])
-    if os.path.exists(module_path):
-        shutil.rmtree(module_path, onexc=handle_remove_readonly)
-        delete_result = await db["modules"].delete_one({"module_id": module_id})
-        print(f"Deleted {delete_result.deleted_count} document")
-    
-    profile = await db["users"].find_one({"email": request.session.get("email")})
-    modules = await db["modules"].find({"associated_user": request.session.get("email")}).to_list(100)
-    return templates.TemplateResponse("profile.html", {"request": request, "profile": profile, "modules": modules})
+    if storage.is_valid_name(module["module_name"]):
+        remove_tree(os.path.join(storage.BASE_DIR, module["module_name"]))
+    await db["modules"].delete_one({"module_id": module_id})
+    return await profile_page(request, db, success="Module deleted")
 
 
-@router.get("/update_module/{module_id}", response_class=HTMLResponse)
+@router.post("/update_module/{module_id}", response_class=HTMLResponse)
 async def update_module_webui(request: Request, module_id: int, db: AsyncIOMotorDatabase = Depends(get_database)):
-    '''
-    This function updates the module by pulling the latest changes from the github repository.
-    If the user is not logged in, it redirects to the login page.
-    If the email of the current user does not match the associated_user of the module, it returns an error message.
-
-    Args:
-        request (Request): The request object.
-        module_id (int): The module_id of the module to update.
-        db (AsyncIOMotorDatabase): The database object.
-
-    Returns:
-        HTMLResponse: The HTML response containing the profile page with an error message if the module is not found.
-        HTMLResponse: The HTML response containing the profile page with the modules if the module is updated successfully.
-
-    Raises:
-        None
-    '''
-
+    """Fetches the repository again. The stored copy is kept if the new one is invalid."""
     if not request.session.get("email"):
-        return RedirectResponse(url="/", status_code=303)
+        return to_login()
+    module, error = await owned_module(request, db, module_id)
+    if error:
+        return await profile_page(request, db, error=error)
 
-    module = await db["modules"].find_one({"module_id": module_id})
-
-    if request.session.get("email") != module.get("associated_user"):
-        return templates.TemplateResponse("index.html", {"request": request, "error": "You are not authorized to update this module"})
-    
-    if not module:
-        return templates.TemplateResponse("profile.html", {"request": request, "error": "Module not found"})
-    
-    os.system(f"cd {os.path.join(BASE_DIR, module['module_name'])} && git pull")
-    module_path = os.path.join(BASE_DIR, module['module_name'])
-    generate_checksums_for_new_versions(module_path)
-    
-    profile = await db["users"].find_one({"email": request.session.get("email")})
-    modules = await db["modules"].find({"associated_user": request.session.get("email")}).to_list(100)
-    return templates.TemplateResponse("profile.html", {"request": request, "profile": profile, "modules": modules})
+    url, name = module["module_url"], module["module_name"]
+    if module_name_from_url(url) != name:
+        return await profile_page(request, db, error="Stored repository link is invalid")
+    try:
+        fetch_into_store(url, name)
+    except (ValueError, HTTPException) as e:
+        return await profile_page(request, db, error=getattr(e, "detail", str(e)))
+    return await profile_page(request, db, success="Module updated")
 
 
 @router.get("/info/{module}/{version}", response_class=HTMLResponse)
@@ -467,13 +396,11 @@ async def get_module_info_webui(request: Request, module: str, version: str):
     if not request.session.get("email"):
         return RedirectResponse(url="/", status_code=303)
 
-    module_info_file_path = os.path.join(BASE_DIR, module, version, 'module_info.json')
-    if not os.path.exists(module_info_file_path):
+    try:
+        module_info = storage.read_json(os.path.join(storage.module_dir(module, version), 'module_info.json'))
+    except HTTPException:
         return HTMLResponse(content="<h1>Error 404: Module/Version not found.</h1>", status_code=404)
-    
-    with open(module_info_file_path, 'r') as file:
-        module_info = json.load(file)
-    
+
     deps = module_info.get('requires', [])
     data = {
         "ModuleName": module,
@@ -481,7 +408,7 @@ async def get_module_info_webui(request: Request, module: str, version: str):
         "Author": module_info.get('author'),
         "Description": module_info.get('description'),
         "License": module_info.get('license'),
-        "Dependencies": {dep.split('==')[0]: dep.split('==')[1] for dep in deps} if deps else None,
+        "Dependencies": {dep.partition('==')[0]: dep.partition('==')[2] for dep in deps} if deps else None,
     }
     return templates.TemplateResponse("version_info.html", {"request": request, "data": data})
 
@@ -506,9 +433,7 @@ async def get_profile_webui(request: Request, db: AsyncIOMotorDatabase = Depends
     if not request.session.get("email"):
         return RedirectResponse(url="/", status_code=303)
 
-    profile = await db["users"].find_one({"email": request.session.get("email")})
-    modules = await db["modules"].find({"associated_user": request.session.get("email")}).to_list(100)
-    return templates.TemplateResponse("profile.html", {"request": request, "profile": profile, "modules": modules})
+    return await profile_page(request, db)
 
 
 @router.get("/logout", response_class=RedirectResponse)
