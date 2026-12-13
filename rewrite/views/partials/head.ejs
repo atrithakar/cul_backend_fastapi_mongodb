@@ -7,3 +7,22 @@
   <link rel="stylesheet" href="/static/css/auth.css">
 </head>
 <body>
+  <header class="site-header">
+    <nav class="nav" aria-label="Main navigation">
+      <a href="/" class="nav-brand">CUL</a>
+      <div class="nav-links">
+        <% if (locals.currentUser) { %>
+          <a href="/profile">Profile</a>
+          <a href="/tokens">Tokens</a>
+          <form action="/logout" method="post" class="nav-logout-form">
+            <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+            <button type="submit" class="nav-link-btn">Log Out</button>
+          </form>
+        <% } else { %>
+          <a href="/login">Login</a>
+          <a href="/signup">Signup</a>
+        <% } %>
+      </div>
+    </nav>
+  </header>
+  <div class="page-main">

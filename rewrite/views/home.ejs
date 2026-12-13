@@ -1,0 +1,30 @@
+<%- include("./partials/head") %>
+<main class="container container-wide">
+  <section class="card">
+    <header class="card-header">
+      <h1>CUL Registry</h1>
+      <p class="subtitle">A module registry and package manager for C and C++ libraries</p>
+    </header>
+
+    <p class="lead">
+      CUL helps you publish, share, and install versioned C and C++ libraries with verifiable
+      integrity and reproducible dependencies.
+    </p>
+
+    <section class="placeholder-box" aria-labelledby="browse-heading">
+      <h2 id="browse-heading">Browse modules (coming soon)</h2>
+      <p class="subtitle">
+        Public module search, version pages, and archive downloads will appear here.
+      </p>
+    </section>
+
+    <div class="card-footer">
+      <% if (locals.currentUser) { %>
+        <a href="/profile">Go to your profile (@<%= locals.currentUser.username %>)</a>
+      <% } else { %>
+        <a href="/login">Login</a> &middot; <a href="/signup">Create an account</a>
+      <% } %>
+    </div>
+  </section>
+</main>
+<%- include("./partials/foot") %>

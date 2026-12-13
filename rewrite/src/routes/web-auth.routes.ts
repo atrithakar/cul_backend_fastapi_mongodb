@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { WebAuthController } from "../controllers/web-auth.controller.js";
 import { createRateLimiter } from "../middleware/rate-limit.js";
+import { requireWebAuth } from "../middleware/session-auth.js";
 
 export interface AuthRateLimitConfig {
   windowMs?: number;
@@ -51,6 +52,7 @@ export function createWebAuthRouter(
   });
 
   router.get("/", controller.showHome);
+  router.get("/profile", requireWebAuth, controller.showProfile);
   router.get("/login", controller.showLogin);
   router.post("/login", loginLimiter, controller.handleLogin);
   router.get("/signup", controller.showSignup);

@@ -23,21 +23,22 @@ export class WebAuthController {
     private readonly cookieSecure: boolean,
   ) {}
 
-  showHome = (req: Request, res: Response): void => {
-    if (!req.authUser) {
-      res.redirect(303, "/login");
-      return;
-    }
+  showHome = (_req: Request, res: Response): void => {
+    res.render("home", {
+      title: "CUL - C/C++ Module Registry",
+    });
+  };
 
-    res.render("dashboard", {
-      title: "CUL - Dashboard",
+  showProfile = (req: Request, res: Response): void => {
+    res.render("profile", {
+      title: "CUL - Profile",
       user: req.authUser,
     });
   };
 
   showLogin = (req: Request, res: Response): void => {
     if (req.authUser) {
-      res.redirect(303, "/");
+      res.redirect(303, "/profile");
       return;
     }
 
@@ -58,7 +59,7 @@ export class WebAuthController {
 
   handleLogin = async (req: Request, res: Response): Promise<void> => {
     if (req.authUser) {
-      res.redirect(303, "/");
+      res.redirect(303, "/profile");
       return;
     }
 
@@ -83,7 +84,7 @@ export class WebAuthController {
         expires: result.expiresAt,
         path: "/",
       });
-      res.redirect(303, "/");
+      res.redirect(303, "/profile");
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         res.status(401).render("auth/login", {
@@ -100,7 +101,7 @@ export class WebAuthController {
 
   showSignup = (req: Request, res: Response): void => {
     if (req.authUser) {
-      res.redirect(303, "/");
+      res.redirect(303, "/profile");
       return;
     }
 
@@ -119,7 +120,7 @@ export class WebAuthController {
 
   handleSignup = async (req: Request, res: Response): Promise<void> => {
     if (req.authUser) {
-      res.redirect(303, "/");
+      res.redirect(303, "/profile");
       return;
     }
 

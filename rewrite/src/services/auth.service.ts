@@ -57,6 +57,8 @@ export class AuthService {
       this.users.findByUsername(normalizedUsername),
     ]);
 
+    // Deliberate account-enumeration tradeoff: surface email conflicts directly during signup
+    // for clearer user feedback (login still returns a generic error message).
     if (existingEmail) {
       throw new ConflictError("An account with that email already exists", "email");
     }

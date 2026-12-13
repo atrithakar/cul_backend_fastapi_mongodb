@@ -124,4 +124,10 @@ describe("AuthService", () => {
     );
     expect(await authService.authenticateSession(rawSessionToken)).toBeNull();
   });
+
+  it("warms up the dummy Argon2 hash cleanly", async () => {
+    const passwordService = new Argon2PasswordService();
+    await expect(passwordService.warmup()).resolves.toBeUndefined();
+    await expect(passwordService.verifyDummy("some-password")).resolves.toBeUndefined();
+  });
 });

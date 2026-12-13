@@ -6,6 +6,39 @@ const booleanString = z
   .optional()
   .transform((val) => val === "true");
 
+const trustProxySchema = z
+  .string()
+  .optional()
+  .transform((val, ctx): number | false => {
+    if (val === undefined || val === "" || val === "false") {
+      return false;
+    }
+    if (val === "true") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'TRUST_PROXY cannot be "true" because it trusts a spoofable X-Forwarded-For header; specify a non-negative integer hop count (e.g. 1) or "false"',
+      });
+      return z.NEVER;
+    }
+    if (!/^\d+$/.test(val)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'TRUST_PROXY must be "false" or a non-negative integer hop count',
+      });
+      return z.NEVER;
+    }
+    const hops = Number.parseInt(val, 10);
+    if (!Number.isSafeInteger(hops) || hops < 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'TRUST_PROXY must be "false" or a non-negative integer hop count',
+      });
+      return z.NEVER;
+    }
+    return hops;
+  });
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -14,7 +47,8 @@ const envSchema = z
     CSRF_SECRET: z.string().optional(),
     SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(15),
     COOKIE_SECURE: booleanString,
-    TRUST_PROXY: booleanString,
+    TRUST_PROXY: trustProxySchema,
+    MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).default(10_485_760),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === "production") {
@@ -48,7 +82,8 @@ export interface AppConfig {
   csrfSecret: string;
   sessionTtlMs: number;
   cookieSecure: boolean;
-  trustProxy: boolean;
+  trustProxy: number | false;
+  maxUploadBytes: number;
 }
 
 /**
@@ -68,5 +103,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlMs: parsed.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
     cookieSecure: parsed.NODE_ENV === "production" ? true : parsed.COOKIE_SECURE,
     trustProxy: parsed.TRUST_PROXY,
+    maxUploadBytes: parsed.MAX_UPLOAD_BYTES,
   };
 }

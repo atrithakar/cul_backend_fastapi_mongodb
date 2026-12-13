@@ -30,8 +30,11 @@ export const signupSchema = z.object({
     ),
   password: z
     .string()
-    .min(8, "Password must be at least 8 characters")
-    .max(128, "Password must be at most 128 characters"),
+    .min(8, "Password must be 8–64 characters")
+    .max(64, "Password must be 8–64 characters")
+    .regex(/[A-Z]/, "Password must include at least 1 uppercase letter")
+    .regex(/[0-9]/, "Password must include at least 1 number")
+    .regex(/[^A-Za-z0-9\s]/, "Password must include at least 1 special character"),
 });
 
 export const loginSchema = z.object({
@@ -48,5 +51,18 @@ export const loginSchema = z.object({
     .max(128, "Password is invalid"),
 });
 
+export const createTokenSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Token name is required")
+    .max(64, "Token name must be at most 64 characters"),
+  expires_in_days: z
+    .union([z.literal(""), z.coerce.number().int().min(1).max(365)])
+    .optional()
+    .transform((val) => (val === "" || val === undefined ? null : val)),
+});
+
 export type SignupFormValues = z.infer<typeof signupSchema>;
 export type LoginFormValues = z.infer<typeof loginSchema>;
+export type CreateTokenFormValues = z.infer<typeof createTokenSchema>;

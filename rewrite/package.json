@@ -15,7 +15,8 @@
     "migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "argon2": "^0.41.0",

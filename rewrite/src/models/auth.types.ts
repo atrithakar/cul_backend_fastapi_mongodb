@@ -45,6 +45,38 @@ export interface CreateSessionInput {
   expiresAt: Date;
 }
 
+export type AuthMethod = "session" | "token";
+
+export interface ApiTokenRecord {
+  id: string;
+  userId: string;
+  name: string;
+  tokenHash: string;
+  createdAt: Date;
+  lastUsedAt: Date | null;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+}
+
+export type ApiTokenStatus = "active" | "revoked" | "expired";
+
+export interface ApiTokenSummary {
+  id: string;
+  name: string;
+  createdAt: Date;
+  lastUsedAt: Date | null;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  status: ApiTokenStatus;
+}
+
+export interface CreateApiTokenInput {
+  userId: string;
+  name: string;
+  tokenHash: string;
+  expiresAt: Date | null;
+}
+
 export class AppError extends Error {
   readonly statusCode: number;
   readonly code: string;
@@ -81,5 +113,17 @@ export class ForbiddenError extends AppError {
 export class TooManyRequestsError extends AppError {
   constructor(message = "Too many requests. Please try again later.") {
     super(429, "RATE_LIMITED", message);
+  }
+}
+
+export class NotFoundError extends AppError {
+  constructor(message = "Resource not found") {
+    super(404, "NOT_FOUND", message);
+  }
+}
+
+export class PayloadTooLargeError extends AppError {
+  constructor(message = "Upload exceeds maximum allowed size") {
+    super(413, "PAYLOAD_TOO_LARGE", message);
   }
 }

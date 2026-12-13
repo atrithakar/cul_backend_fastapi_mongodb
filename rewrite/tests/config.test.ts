@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config/env.js";
+
+describe("loadConfig TRUST_PROXY", () => {
+  it("parses omitted or false as false", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).trustProxy).toBe(false);
+    expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "false" }).trustProxy).toBe(false);
+  });
+
+  it("parses non-negative integer hop counts", () => {
+    expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "0" }).trustProxy).toBe(0);
+    expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "1" }).trustProxy).toBe(1);
+    expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "2" }).trustProxy).toBe(2);
+  });
+
+  it("rejects literal true with an explanation to use a hop count", () => {
+    expect(() => loadConfig({ NODE_ENV: "test", TRUST_PROXY: "true" })).toThrow(/hop count/i);
+  });
+
+  it("rejects invalid non-integer values", () => {
+    expect(() => loadConfig({ NODE_ENV: "test", TRUST_PROXY: "-1" })).toThrow();
+    expect(() => loadConfig({ NODE_ENV: "test", TRUST_PROXY: "1.5" })).toThrow();
+    expect(() => loadConfig({ NODE_ENV: "test", TRUST_PROXY: "abc" })).toThrow();
+  });
+});
+
+describe("loadConfig MAX_UPLOAD_BYTES", () => {
+  it("defaults to 10485760 and enforces min 1024", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).maxUploadBytes).toBe(10_485_760);
+    expect(loadConfig({ NODE_ENV: "test", MAX_UPLOAD_BYTES: "2048" }).maxUploadBytes).toBe(2048);
+    expect(() => loadConfig({ NODE_ENV: "test", MAX_UPLOAD_BYTES: "512" })).toThrow();
+  });
+});

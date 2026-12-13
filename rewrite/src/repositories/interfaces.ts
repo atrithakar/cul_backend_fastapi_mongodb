@@ -1,5 +1,7 @@
 import type {
+  ApiTokenRecord,
   AuthUser,
+  CreateApiTokenInput,
   CreateSessionInput,
   CreateUserInput,
   SessionRecord,
@@ -23,4 +25,19 @@ export interface SessionRepository {
   findValidWithUser(idHash: string, now?: Date): Promise<SessionWithUser | null>;
   deleteByIdHash(idHash: string): Promise<void>;
   deleteExpired(now?: Date): Promise<number>;
+}
+
+export interface ApiTokenWithUser {
+  token: ApiTokenRecord;
+  user: AuthUser;
+}
+
+export interface ApiTokenRepository {
+  create(input: CreateApiTokenInput): Promise<ApiTokenRecord>;
+  listByUserId(userId: string): Promise<ApiTokenRecord[]>;
+  findActiveWithUserByHash(tokenHash: string, now?: Date): Promise<ApiTokenWithUser | null>;
+  touchLastUsed(tokenId: string, now: Date, minAgeMs: number): Promise<void>;
+  revokeForUser(tokenId: string, userId: string, now?: Date): Promise<boolean>;
+  revokeByHash(tokenHash: string, now?: Date): Promise<boolean>;
+  deleteExpiredOrOldRevoked(now?: Date, revokedRetentionMs?: number): Promise<number>;
 }

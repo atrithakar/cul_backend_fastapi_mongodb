@@ -1,0 +1,96 @@
+<%- include("./partials/head") %>
+<main class="container container-wide">
+  <section class="card">
+    <header class="card-header">
+      <h1>API Tokens</h1>
+      <p class="subtitle">Manage CLI tokens for publishing modules with <code>cul login</code></p>
+    </header>
+
+    <% if (notice) { %>
+      <div class="alert alert-success" role="status"><%= notice %></div>
+    <% } %>
+
+    <% if (error) { %>
+      <div class="alert alert-error" role="alert"><%= error %></div>
+    <% } %>
+
+    <% if (newToken) { %>
+      <div class="token-reveal" role="status">
+        <strong>Token "<%= newToken.name %>" created — copy it now, it will not be shown again:</strong>
+        <pre class="token-value"><code><%= newToken.rawToken %></code></pre>
+      </div>
+    <% } %>
+
+    <form action="/tokens" method="post" class="auth-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+      <div class="field-row">
+        <div class="field">
+          <label for="name">Token name</label>
+          <input
+            type="text"
+            name="name"
+            id="name"
+            maxlength="64"
+            placeholder="e.g. fedora-laptop"
+            value="<%= values.name %>"
+            required
+          >
+        </div>
+
+        <div class="field">
+          <label for="expires_in_days">Expires in (days, optional)</label>
+          <input
+            type="number"
+            name="expires_in_days"
+            id="expires_in_days"
+            min="1"
+            max="365"
+            placeholder="Never"
+            value="<%= values.expires_in_days %>"
+          >
+        </div>
+      </div>
+
+      <button type="submit" class="btn-primary">Create Token</button>
+    </form>
+
+    <section class="token-list-section" aria-labelledby="token-list-heading">
+      <h2 id="token-list-heading" class="section-heading">Existing Tokens</h2>
+      <% if (tokens.length === 0) { %>
+        <p class="subtitle">No API tokens created yet.</p>
+      <% } else { %>
+        <table class="token-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Created</th>
+              <th>Last Used</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% for (const tok of tokens) { %>
+              <tr>
+                <td><%= tok.name %></td>
+                <td><%= tok.createdAt.toISOString().slice(0, 10) %></td>
+                <td><%= tok.lastUsedAt ? tok.lastUsedAt.toISOString().slice(0, 16).replace("T", " ") : "Never" %></td>
+                <td><span class="badge badge-<%= tok.status %>"><%= tok.status %></span></td>
+                <td>
+                  <% if (tok.status === "active") { %>
+                    <form action="/tokens/<%= tok.id %>/revoke" method="post" class="inline-form">
+                      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                      <button type="submit" class="btn-danger-sm">Revoke</button>
+                    </form>
+                  <% } %>
+                </td>
+              </tr>
+            <% } %>
+          </tbody>
+        </table>
+      <% } %>
+    </section>
+  </section>
+</main>
+<%- include("./partials/foot") %>

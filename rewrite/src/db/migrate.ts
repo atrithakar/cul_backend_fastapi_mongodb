@@ -5,8 +5,12 @@ import type { Pool } from "pg";
 import { loadConfig } from "../config/env.js";
 import { createPool } from "./pool.js";
 
+const MIGRATION_LOCK_NS = 0x63756c; // "cul"
+const MIGRATION_LOCK_ID = 1;
+
 /**
  * Applies pending SQL migration files from the migrations directory in lexical order.
+ * Uses a PostgreSQL session advisory lock so concurrent instances cannot race.
  */
 export async function runMigrations(
   pool: Pool,
@@ -17,7 +21,11 @@ export async function runMigrations(
   const applied: string[] = [];
 
   const client = await pool.connect();
+  let lockHeld = false;
   try {
+    await client.query("SELECT pg_advisory_lock($1, $2)", [MIGRATION_LOCK_NS, MIGRATION_LOCK_ID]);
+    lockHeld = true;
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         filename TEXT PRIMARY KEY,
@@ -48,6 +56,16 @@ export async function runMigrations(
       }
     }
   } finally {
+    if (lockHeld) {
+      try {
+        await client.query("SELECT pg_advisory_unlock($1, $2)", [
+          MIGRATION_LOCK_NS,
+          MIGRATION_LOCK_ID,
+        ]);
+      } catch {
+        // Connection may already be closed; session-scoped advisory lock releases automatically.
+      }
+    }
     client.release();
   }
 
