@@ -1,0 +1,17 @@
+<%- include("../partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>Email Verification</h1>
+      <p class="subtitle">Unable to verify your email address</p>
+    </header>
+
+    <div class="alert alert-error" role="alert"><%= error %></div>
+
+    <div class="card-footer">
+      <a href="/resend-verification">Request a new verification email</a>
+      &middot; <a href="/login">Back to login</a>
+    </div>
+  </section>
+</main>
+<%- include("../partials/foot") %>

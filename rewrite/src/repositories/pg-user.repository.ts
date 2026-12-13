@@ -9,6 +9,7 @@ interface UserRow {
   first_name: string;
   last_name: string;
   password_hash: string;
+  email_verified_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -21,6 +22,7 @@ function mapUserRow(row: UserRow): User {
     firstName: row.first_name,
     lastName: row.last_name,
     passwordHash: row.password_hash,
+    emailVerifiedAt: row.email_verified_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -40,7 +42,7 @@ export class PgUserRepository implements UserRepository {
 
   async findByEmail(email: string): Promise<User | null> {
     const result = await this.pool.query<UserRow>(
-      `SELECT id, username, email, first_name, last_name, password_hash, created_at, updated_at
+      `SELECT id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at
        FROM users
        WHERE LOWER(email) = LOWER($1)
        LIMIT 1`,
@@ -51,7 +53,7 @@ export class PgUserRepository implements UserRepository {
 
   async findByUsername(username: string): Promise<User | null> {
     const result = await this.pool.query<UserRow>(
-      `SELECT id, username, email, first_name, last_name, password_hash, created_at, updated_at
+      `SELECT id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at
        FROM users
        WHERE LOWER(username) = LOWER($1)
        LIMIT 1`,
@@ -62,7 +64,7 @@ export class PgUserRepository implements UserRepository {
 
   async findById(id: string): Promise<User | null> {
     const result = await this.pool.query<UserRow>(
-      `SELECT id, username, email, first_name, last_name, password_hash, created_at, updated_at
+      `SELECT id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at
        FROM users
        WHERE id = $1
        LIMIT 1`,
@@ -76,7 +78,7 @@ export class PgUserRepository implements UserRepository {
       const result = await this.pool.query<UserRow>(
         `INSERT INTO users (username, email, first_name, last_name, password_hash)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, username, email, first_name, last_name, password_hash, created_at, updated_at`,
+         RETURNING id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at`,
         [input.username, input.email, input.firstName, input.lastName, input.passwordHash],
       );
       const row = result.rows[0];
@@ -96,5 +98,17 @@ export class PgUserRepository implements UserRepository {
       }
       throw err;
     }
+  }
+
+  async markEmailVerified(userId: string, now = new Date()): Promise<User | null> {
+    const result = await this.pool.query<UserRow>(
+      `UPDATE users
+       SET email_verified_at = COALESCE(email_verified_at, $2),
+           updated_at = $2
+       WHERE id = $1
+       RETURNING id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at`,
+      [userId, now],
+    );
+    return result.rows[0] ? mapUserRow(result.rows[0]) : null;
   }
 }

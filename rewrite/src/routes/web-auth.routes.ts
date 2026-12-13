@@ -7,6 +7,7 @@ export interface AuthRateLimitConfig {
   windowMs?: number;
   maxLoginAttempts?: number;
   maxSignupAttempts?: number;
+  maxResendAttempts?: number;
 }
 
 export function createWebAuthRouter(
@@ -26,6 +27,7 @@ export function createWebAuthRouter(
         title: "CUL - Login",
         error: "Too many login attempts. Please wait a few minutes and try again.",
         notice: null,
+        showResendLink: false,
         values: { email },
       });
     },
@@ -51,12 +53,30 @@ export function createWebAuthRouter(
     },
   });
 
+  const resendLimiter = createRateLimiter({
+    keyPrefix: "resend-verification",
+    windowMs,
+    maxRequests: rateLimitConfig.maxResendAttempts ?? 5,
+    onRateLimited: (req, res) => {
+      const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+      res.status(429).render("auth/resend-verification", {
+        title: "CUL - Resend Verification Email",
+        error: "Too many verification requests. Please wait a few minutes and try again.",
+        notice: null,
+        values: { email },
+      });
+    },
+  });
+
   router.get("/", controller.showHome);
   router.get("/profile", requireWebAuth, controller.showProfile);
   router.get("/login", controller.showLogin);
   router.post("/login", loginLimiter, controller.handleLogin);
   router.get("/signup", controller.showSignup);
   router.post("/signup", signupLimiter, controller.handleSignup);
+  router.get("/verify-email", controller.verifyEmail);
+  router.get("/resend-verification", controller.showResendVerification);
+  router.post("/resend-verification", resendLimiter, controller.handleResendVerification);
   router.post("/logout", controller.handleLogout);
 
   return router;

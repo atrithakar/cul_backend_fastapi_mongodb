@@ -45,6 +45,9 @@
 
     <div class="card-footer">
       <a href="/signup">Don't have an account? Sign up here</a>
+      <% if (locals.showResendLink) { %>
+        &middot; <a href="/resend-verification">Resend verification email</a>
+      <% } %>
     </div>
   </section>
 </main>

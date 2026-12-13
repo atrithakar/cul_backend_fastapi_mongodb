@@ -1,0 +1,40 @@
+<%- include("../partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>Resend Verification</h1>
+      <p class="subtitle">Enter your email address to receive a new verification link</p>
+    </header>
+
+    <% if (notice) { %>
+      <div class="alert alert-success" role="status"><%= notice %></div>
+    <% } %>
+
+    <% if (error) { %>
+      <div class="alert alert-error" role="alert"><%= error %></div>
+    <% } %>
+
+    <form action="/resend-verification" method="post" class="auth-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+      <div class="field">
+        <label for="email">Email</label>
+        <input
+          type="email"
+          name="email"
+          id="email"
+          autocomplete="email"
+          value="<%= values.email %>"
+          required
+        >
+      </div>
+
+      <button type="submit" class="btn-primary">Send Verification Email</button>
+    </form>
+
+    <div class="card-footer">
+      <a href="/login">Back to login</a>
+    </div>
+  </section>
+</main>
+<%- include("../partials/foot") %>

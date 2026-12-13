@@ -11,6 +11,7 @@ interface SessionJoinRow {
   email: string;
   first_name: string;
   last_name: string;
+  email_verified_at: Date | null;
 }
 
 export class PgSessionRepository implements SessionRepository {
@@ -50,7 +51,8 @@ export class PgSessionRepository implements SessionRepository {
          u.username,
          u.email,
          u.first_name,
-         u.last_name
+         u.last_name,
+         u.email_verified_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.id = $1 AND s.expires_at > $2
@@ -76,6 +78,7 @@ export class PgSessionRepository implements SessionRepository {
         email: row.email,
         firstName: row.first_name,
         lastName: row.last_name,
+        emailVerifiedAt: row.email_verified_at,
       },
     };
   }

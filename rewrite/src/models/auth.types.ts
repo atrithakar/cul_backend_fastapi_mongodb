@@ -5,6 +5,7 @@ export interface User {
   firstName: string;
   lastName: string;
   passwordHash: string;
+  emailVerifiedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -22,6 +23,7 @@ export interface AuthUser {
   email: string;
   firstName: string;
   lastName: string;
+  emailVerifiedAt: Date | null;
 }
 
 export interface CreateUserInput {
@@ -75,6 +77,21 @@ export interface CreateApiTokenInput {
   name: string;
   tokenHash: string;
   expiresAt: Date | null;
+}
+
+export interface EmailVerificationTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface CreateEmailVerificationTokenInput {
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
 }
 
 export class AppError extends Error {
@@ -134,5 +151,11 @@ export class ValidationError extends AppError {
   constructor(message: string, field?: string) {
     super(400, "VALIDATION_ERROR", message);
     this.field = field;
+  }
+}
+
+export class EmailNotVerifiedError extends AppError {
+  constructor(message = "Please verify your email address before logging in.") {
+    super(403, "EMAIL_NOT_VERIFIED", message);
   }
 }

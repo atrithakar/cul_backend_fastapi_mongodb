@@ -1,12 +1,18 @@
 import crypto from "node:crypto";
 import {
   ConflictError,
+  EmailNotVerifiedError,
   UnauthorizedError,
   ValidationError,
   type AuthUser,
   type User,
 } from "../models/auth.types.js";
-import type { SessionRepository, UserRepository } from "../repositories/interfaces.js";
+import type {
+  EmailVerificationRepository,
+  SessionRepository,
+  UserRepository,
+} from "../repositories/interfaces.js";
+import type { EmailSender } from "./email.service.js";
 import type { PasswordService } from "./password.service.js";
 import {
   type BreachedPasswordChecker,
@@ -21,10 +27,22 @@ export interface SignupParams {
   password: string;
 }
 
+export interface SignupResult {
+  user: AuthUser;
+  verificationEmailSent: boolean;
+}
+
 export interface LoginResult {
   user: AuthUser;
   rawSessionToken: string;
   expiresAt: Date;
+}
+
+export interface EmailVerificationOptions {
+  verifications: EmailVerificationRepository;
+  sender: EmailSender;
+  appBaseUrl: string;
+  tokenTtlMs: number;
 }
 
 function toAuthUser(user: User): AuthUser {
@@ -34,12 +52,13 @@ function toAuthUser(user: User): AuthUser {
     email: user.email,
     firstName: user.firstName,
     lastName: user.lastName,
+    emailVerifiedAt: user.emailVerifiedAt,
   };
 }
 
 /**
- * Hashes an opaque session token with SHA-256 before storing or querying DB.
- * Storing only the digest means a read-only database dump cannot hijack active sessions.
+ * Hashes an opaque session or verification token with SHA-256 before storing or querying DB.
+ * Storing only the digest means a read-only database dump cannot hijack sessions or links.
  */
 export function hashSessionToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -52,9 +71,46 @@ export class AuthService {
     private readonly passwords: PasswordService,
     private readonly sessionTtlMs: number,
     private readonly breachedPasswords: BreachedPasswordChecker = new NoopBreachedPasswordChecker(),
+    private readonly emailVerification?: EmailVerificationOptions,
   ) {}
 
-  async signup(params: SignupParams): Promise<AuthUser> {
+  private async issueAndSendVerification(user: User, now = new Date()): Promise<boolean> {
+    if (!this.emailVerification) {
+      return true;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+    const expiresAt = new Date(now.getTime() + this.emailVerification.tokenTtlMs);
+
+    await this.emailVerification.verifications.invalidateUnusedForUser(user.id);
+    await this.emailVerification.verifications.create({
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+    });
+
+    const verificationUrl = `${this.emailVerification.appBaseUrl}/verify-email?token=${rawToken}`;
+    const expiresHours = Math.max(
+      1,
+      Math.round(this.emailVerification.tokenTtlMs / (60 * 60 * 1000)),
+    );
+
+    try {
+      await this.emailVerification.sender.sendVerificationEmail({
+        to: user.email,
+        username: user.username,
+        verificationUrl,
+        expiresHours,
+      });
+      return true;
+    } catch (err) {
+      console.error("[email] Failed to send verification email:", err);
+      return false;
+    }
+  }
+
+  async signup(params: SignupParams): Promise<SignupResult> {
     const normalizedEmail = params.email.trim().toLowerCase();
     const normalizedUsername = params.username.trim();
 
@@ -80,7 +136,7 @@ export class AuthService {
     }
 
     const passwordHash = await this.passwords.hash(params.password);
-    const created = await this.users.create({
+    let created = await this.users.create({
       username: normalizedUsername,
       email: normalizedEmail,
       firstName: params.firstName.trim(),
@@ -88,7 +144,51 @@ export class AuthService {
       passwordHash,
     });
 
-    return toAuthUser(created);
+    if (!this.emailVerification) {
+      created = (await this.users.markEmailVerified(created.id)) ?? created;
+      return { user: toAuthUser(created), verificationEmailSent: true };
+    }
+
+    const verificationEmailSent = await this.issueAndSendVerification(created);
+    return { user: toAuthUser(created), verificationEmailSent };
+  }
+
+  async verifyEmail(rawToken: string, now = new Date()): Promise<AuthUser> {
+    if (!this.emailVerification) {
+      throw new ValidationError("Email verification is not enabled.");
+    }
+
+    if (!rawToken || !/^[0-9a-f]{64}$/i.test(rawToken)) {
+      throw new ValidationError("This verification link is invalid or has expired.");
+    }
+
+    const tokenHash = hashSessionToken(rawToken);
+    const userId = await this.emailVerification.verifications.consumeToken(tokenHash, now);
+    if (!userId) {
+      throw new ValidationError("This verification link is invalid or has expired.");
+    }
+
+    await this.emailVerification.verifications.invalidateUnusedForUser(userId);
+    const verifiedUser = await this.users.markEmailVerified(userId, now);
+    if (!verifiedUser) {
+      throw new ValidationError("This verification link is invalid or has expired.");
+    }
+
+    return toAuthUser(verifiedUser);
+  }
+
+  async resendVerification(email: string, now = new Date()): Promise<void> {
+    if (!this.emailVerification) {
+      return;
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.users.findByEmail(normalizedEmail);
+    if (!user || user.emailVerifiedAt !== null) {
+      return;
+    }
+
+    await this.issueAndSendVerification(user, now);
   }
 
   async login(email: string, password: string): Promise<LoginResult> {
@@ -103,6 +203,10 @@ export class AuthService {
     const valid = await this.passwords.verify(user.passwordHash, password);
     if (!valid) {
       throw new UnauthorizedError("Invalid email or password");
+    }
+
+    if (this.emailVerification && user.emailVerifiedAt === null) {
+      throw new EmailNotVerifiedError();
     }
 
     const rawSessionToken = crypto.randomBytes(32).toString("hex");

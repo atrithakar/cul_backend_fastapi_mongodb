@@ -142,6 +142,17 @@ export const createTokenSchema = z.object({
     .transform((val) => (val === "" || val === undefined ? null : val)),
 });
 
+export const resendVerificationSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .min(1, "Email is required")
+    .max(254, "Email must be at most 254 characters")
+    .email("Please enter a valid email address")
+    .transform((val) => val.toLowerCase()),
+});
+
 export type SignupFormValues = z.infer<typeof signupSchema>;
 export type LoginFormValues = z.infer<typeof loginSchema>;
 export type CreateTokenFormValues = z.infer<typeof createTokenSchema>;
+export type ResendVerificationFormValues = z.infer<typeof resendVerificationSchema>;

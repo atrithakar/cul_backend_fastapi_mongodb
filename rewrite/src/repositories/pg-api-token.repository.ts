@@ -18,6 +18,7 @@ interface ApiTokenJoinRow extends ApiTokenRow {
   email: string;
   first_name: string;
   last_name: string;
+  email_verified_at: Date | null;
 }
 
 function mapTokenRow(row: ApiTokenRow): ApiTokenRecord {
@@ -90,7 +91,8 @@ export class PgApiTokenRepository implements ApiTokenRepository {
          u.username,
          u.email,
          u.first_name,
-         u.last_name
+         u.last_name,
+         u.email_verified_at
        FROM api_tokens t
        JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = $1
@@ -112,6 +114,7 @@ export class PgApiTokenRepository implements ApiTokenRepository {
         email: row.email,
         firstName: row.first_name,
         lastName: row.last_name,
+        emailVerifiedAt: row.email_verified_at,
       },
     };
   }

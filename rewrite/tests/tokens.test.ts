@@ -52,7 +52,7 @@ describe("TokenService", () => {
     );
     const tokenService = new TokenService(tokenRepo);
 
-    const user = await authService.signup({
+    const { user } = await authService.signup({
       firstName: "Ada",
       lastName: "Lovelace",
       username: "ada_cli",
@@ -126,14 +126,14 @@ describe("TokenService", () => {
     );
     const tokenService = new TokenService(tokenRepo);
 
-    const owner = await authService.signup({
+    const { user: owner } = await authService.signup({
       firstName: "Owner",
       lastName: "One",
       username: "owner1",
       email: "owner1@example.com",
       password: "Correct-Horse-1",
     });
-    const other = await authService.signup({
+    const { user: other } = await authService.signup({
       firstName: "Other",
       lastName: "Two",
       username: "other2",
@@ -161,13 +161,19 @@ describe("API & Web Token Routes", () => {
   async function setupServer(maxTokenCreations = 10) {
     const config: AppConfig = {
       nodeEnv: "test",
+      host: "127.0.0.1",
       port: 0,
+      dbSsl: false,
+      dbPoolMax: 10,
       csrfSecret: "test-csrf-secret-at-least-32-characters-long",
       sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
       cookieSecure: false,
       trustProxy: false,
       maxUploadBytes: 10_485_760,
       pwnedPasswordsCheck: false,
+      appBaseUrl: "http://localhost:8000",
+      emailFrom: "CUL <no-reply@localhost>",
+      emailVerificationTtlMs: 24 * 60 * 60 * 1000,
     };
 
     const userRepo = new InMemoryUserRepository();
@@ -225,14 +231,14 @@ describe("API & Web Token Routes", () => {
 
   it("handles web token creation, one-time reveal, listing, ownership on revoke, and rate limit", async () => {
     const { baseUrl, authService, tokenService } = await setupServer(2);
-    const alice = await authService.signup({
+    const { user: alice } = await authService.signup({
       firstName: "Alice",
       lastName: "Dev",
       username: "alice_dev",
       email: "alice@example.com",
       password: "Correct-Horse-1",
     });
-    const bob = await authService.signup({
+    const { user: bob } = await authService.signup({
       firstName: "Bob",
       lastName: "Dev",
       username: "bob_dev",
@@ -325,7 +331,7 @@ describe("API & Web Token Routes", () => {
 
   it("enforces Bearer vs cookie rules on /api/v1/me and DELETE /api/v1/tokens/current", async () => {
     const { baseUrl, authService, tokenService } = await setupServer();
-    const user = await authService.signup({
+    const { user } = await authService.signup({
       firstName: "Grace",
       lastName: "Hopper",
       username: "ghopper",
@@ -381,7 +387,7 @@ describe("API & Web Token Routes", () => {
 
   it("ignores Bearer and garbage Authorization headers on web UI routes", async () => {
     const { baseUrl, authService, tokenService } = await setupServer();
-    const user = await authService.signup({
+    const { user } = await authService.signup({
       firstName: "Ada",
       lastName: "Lovelace",
       username: "ada_web_iso",
@@ -440,7 +446,7 @@ describe("API & Web Token Routes", () => {
 
   it("caps active tokens at 25 per user and returns 409 on the web page when exceeded", async () => {
     const { baseUrl, authService, tokenService } = await setupServer(100);
-    const user = await authService.signup({
+    const { user } = await authService.signup({
       firstName: "Cap",
       lastName: "Tester",
       username: "cap_tester",

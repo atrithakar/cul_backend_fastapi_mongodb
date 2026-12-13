@@ -79,7 +79,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(1);
   }
 
-  const pool = createPool(config.databaseUrl);
+  const pool = createPool(config.databaseUrl, {
+    max: config.dbPoolMax,
+    ssl: config.dbSsl,
+  });
   runMigrations(pool)
     .then((applied) => {
       console.log(

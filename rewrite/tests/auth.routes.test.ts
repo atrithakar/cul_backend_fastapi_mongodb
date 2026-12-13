@@ -4,9 +4,12 @@ import { createApp } from "../src/app.js";
 import type { AppConfig } from "../src/config/env.js";
 import { AuthService } from "../src/services/auth.service.js";
 import { Argon2PasswordService } from "../src/services/password.service.js";
+import { NoopBreachedPasswordChecker } from "../src/services/pwned-passwords.service.js";
 import { TokenService } from "../src/services/token.service.js";
 import {
   InMemoryApiTokenRepository,
+  InMemoryEmailSender,
+  InMemoryEmailVerificationRepository,
   InMemorySessionRepository,
   InMemoryUserRepository,
 } from "./helpers/memory-repos.js";
@@ -58,24 +61,39 @@ describe("Web & API Auth Routes", () => {
     const maxLoginAttempts = options.maxLoginAttempts ?? 15;
     const config: AppConfig = {
       nodeEnv: "test",
+      host: "127.0.0.1",
       port: 0,
+      dbSsl: false,
+      dbPoolMax: 10,
       csrfSecret: "test-csrf-secret-at-least-32-characters-long",
       sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
       cookieSecure: options.cookieSecure ?? false,
       trustProxy: options.trustProxy ?? false,
       maxUploadBytes: 10_485_760,
       pwnedPasswordsCheck: false,
+      appBaseUrl: "http://localhost:8000",
+      emailFrom: "CUL <no-reply@localhost>",
+      emailVerificationTtlMs: 24 * 60 * 60 * 1000,
     };
 
     const userRepo = new InMemoryUserRepository();
     const sessionRepo = new InMemorySessionRepository(userRepo);
     const tokenRepo = new InMemoryApiTokenRepository(userRepo);
+    const verificationRepo = new InMemoryEmailVerificationRepository();
+    const emailSender = new InMemoryEmailSender();
     const passwordService = new Argon2PasswordService();
     const authService = new AuthService(
       userRepo,
       sessionRepo,
       passwordService,
       config.sessionTtlMs,
+      new NoopBreachedPasswordChecker(),
+      {
+        verifications: verificationRepo,
+        sender: emailSender,
+        appBaseUrl: config.appBaseUrl,
+        tokenTtlMs: config.emailVerificationTtlMs,
+      },
     );
     const tokenService = new TokenService(tokenRepo);
 
@@ -98,7 +116,7 @@ describe("Web & API Auth Routes", () => {
     );
 
     const addr = server.address() as AddressInfo;
-    return { baseUrl: `http://127.0.0.1:${addr.port}` };
+    return { baseUrl: `http://127.0.0.1:${addr.port}`, emailSender };
   }
 
   it("renders login and signup pages with security headers and CSRF tokens", async () => {
@@ -153,8 +171,8 @@ describe("Web & API Auth Routes", () => {
     expect(res.status).toBe(403);
   });
 
-  it("completes signup, login, /api/v1/me, and logout flow", async () => {
-    const { baseUrl } = await startTestServer();
+  it("completes signup, email verification, resend, login, /api/v1/me, and logout flow", async () => {
+    const { baseUrl, emailSender } = await startTestServer();
     const jar = new Map<string, string>();
 
     // 1. Load signup page & CSRF token
@@ -232,7 +250,7 @@ describe("Web & API Auth Routes", () => {
       headers: { cookie: cookieHeader1 },
     });
     const loginHtml = await loginPage.text();
-    expect(loginHtml).toContain("Account created successfully");
+    expect(loginHtml).toContain("Please check your email");
     const loginCsrf = extractCsrfToken(loginHtml);
 
     const wrongLogin = await fetch(`${baseUrl}/login`, {
@@ -250,7 +268,57 @@ describe("Web & API Auth Routes", () => {
     expect(wrongLogin.status).toBe(401);
     expect(await wrongLogin.text()).toContain("Invalid email or password.");
 
-    // 7. Submit valid login -> 303 to /, sets HttpOnly session cookie
+    // 6b. Login before verifying email -> 403 with resend link
+    const unverifiedLogin = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: loginCsrf,
+        email: "ADA@example.com",
+        password: "Violet-Falcon-99!",
+      }),
+    });
+    expect(unverifiedLogin.status).toBe(403);
+    const unverifiedHtml = await unverifiedLogin.text();
+    expect(unverifiedHtml).toContain("Please verify your email address");
+    expect(unverifiedHtml).toContain('href="/resend-verification"');
+
+    // 6c. Resend verification email invalidates old token and sends a new link
+    expect(emailSender.sent).toHaveLength(1);
+    const oldToken = new URL(emailSender.sent[0]!.verificationUrl).searchParams.get("token")!;
+
+    const resendPage = await fetch(`${baseUrl}/resend-verification`, {
+      headers: { cookie: cookieHeader1 },
+    });
+    expect(resendPage.status).toBe(200);
+    const resendCsrf = extractCsrfToken(await resendPage.text());
+
+    const resendPost = await fetch(`${baseUrl}/resend-verification`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({ _csrf: resendCsrf, email: "ada@example.com" }),
+    });
+    expect(resendPost.status).toBe(200);
+    expect(await resendPost.text()).toContain("If an unverified account matches");
+    expect(emailSender.sent).toHaveLength(2);
+
+    const oldVerify = await fetch(`${baseUrl}/verify-email?token=${oldToken}`);
+    expect(oldVerify.status).toBe(400);
+
+    const newToken = new URL(emailSender.sent[1]!.verificationUrl).searchParams.get("token")!;
+    const newVerify = await fetch(`${baseUrl}/verify-email?token=${newToken}`, {
+      redirect: "manual",
+    });
+    expect(newVerify.status).toBe(303);
+    expect(newVerify.headers.get("location")).toBe("/login?verified=1");
+
+    // 7. Submit valid login -> 303 to /profile, sets HttpOnly session cookie
     const goodLogin = await fetch(`${baseUrl}/login`, {
       method: "POST",
       redirect: "manual",
@@ -548,5 +616,59 @@ describe("Web & API Auth Routes", () => {
     const hstsRes = await fetch(`${secure.baseUrl}/`);
     expect(hstsRes.status).toBe(200);
     expect(hstsRes.headers.get("strict-transport-security")).toBe("max-age=15552000");
+  });
+
+  it("reports readiness on GET /healthz with 200 or 503", async () => {
+    const { baseUrl } = await startTestServer();
+    const okRes = await fetch(`${baseUrl}/healthz`);
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("cache-control")).toBe("no-store");
+    expect(await okRes.json()).toEqual({ status: "ok" });
+
+    const failingConfig: AppConfig = {
+      nodeEnv: "test",
+      host: "127.0.0.1",
+      port: 0,
+      dbSsl: false,
+      dbPoolMax: 10,
+      csrfSecret: "test-csrf-secret-at-least-32-characters-long",
+      sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
+      cookieSecure: false,
+      trustProxy: false,
+      maxUploadBytes: 10_485_760,
+      pwnedPasswordsCheck: false,
+      appBaseUrl: "http://localhost:8000",
+      emailFrom: "CUL <no-reply@localhost>",
+      emailVerificationTtlMs: 24 * 60 * 60 * 1000,
+    };
+    const userRepo = new InMemoryUserRepository();
+    const failingApp = createApp({
+      config: failingConfig,
+      authService: new AuthService(
+        userRepo,
+        new InMemorySessionRepository(userRepo),
+        new Argon2PasswordService(),
+        failingConfig.sessionTtlMs,
+      ),
+      tokenService: new TokenService(new InMemoryApiTokenRepository(userRepo)),
+      checkReady: async () => {
+        throw new Error("db down");
+      },
+    });
+    const srv = await new Promise<ReturnType<typeof failingApp.listen>>((resolve) => {
+      const s = failingApp.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    closers.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          srv.close((err) => (err ? reject(err) : resolve()));
+        }),
+    );
+
+    const failRes = await fetch(
+      `http://127.0.0.1:${(srv.address() as AddressInfo).port}/healthz`,
+    );
+    expect(failRes.status).toBe(503);
+    expect(await failRes.json()).toEqual({ status: "unavailable" });
   });
 });

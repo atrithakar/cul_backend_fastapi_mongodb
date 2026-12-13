@@ -43,6 +43,8 @@ describe("loadConfig PWNED_PASSWORDS_CHECK", () => {
         NODE_ENV: "production",
         DATABASE_URL: "postgresql://u:p@localhost:5432/db",
         CSRF_SECRET: "x".repeat(32),
+        APP_BASE_URL: "https://cul.example.com",
+        SMTP_HOST: "smtp.example.com",
       }).pwnedPasswordsCheck,
     ).toBe(true);
     expect(
@@ -50,6 +52,8 @@ describe("loadConfig PWNED_PASSWORDS_CHECK", () => {
         NODE_ENV: "production",
         DATABASE_URL: "postgresql://u:p@localhost:5432/db",
         CSRF_SECRET: "x".repeat(32),
+        APP_BASE_URL: "https://cul.example.com",
+        SMTP_HOST: "smtp.example.com",
         PWNED_PASSWORDS_CHECK: "false",
       }).pwnedPasswordsCheck,
     ).toBe(false);
@@ -65,5 +69,49 @@ describe("docker-compose.yml local dev safety", () => {
     const contents = fs.readFileSync(composePath, "utf8");
     expect(contents).toContain('"127.0.0.1:5432:5432"');
     expect(contents.toLowerCase()).toContain("local development only");
+  });
+});
+
+describe("loadConfig email & SMTP settings", () => {
+  it("defaults appBaseUrl in dev and requires APP_BASE_URL and SMTP_HOST in production", () => {
+    const devConfig = loadConfig({ NODE_ENV: "development" });
+    expect(devConfig.appBaseUrl).toBe("http://localhost:8000");
+    expect(devConfig.smtp).toBeUndefined();
+    expect(devConfig.emailVerificationTtlMs).toBe(24 * 60 * 60 * 1000);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgresql://u:p@localhost:5432/db",
+        CSRF_SECRET: "x".repeat(32),
+      }),
+    ).toThrow(/APP_BASE_URL|SMTP_HOST/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        SMTP_HOST: "smtp.example.com",
+        SMTP_USER: "user-without-pass",
+      }),
+    ).toThrow(/SMTP_PASS/);
+
+    const prodConfig = loadConfig({
+      NODE_ENV: "production",
+      HOST: "0.0.0.0",
+      DATABASE_URL: "postgresql://u:p@rds.example.com:5432/db",
+      DB_SSL: "true",
+      DB_POOL_MAX: "20",
+      CSRF_SECRET: "x".repeat(32),
+      TRUST_PROXY: "1",
+      APP_BASE_URL: "https://cul.example.com/",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_USER: "apikey",
+      SMTP_PASS: "secret",
+    });
+    expect(prodConfig.host).toBe("0.0.0.0");
+    expect(prodConfig.dbSsl).toBe(true);
+    expect(prodConfig.dbPoolMax).toBe(20);
+    expect(prodConfig.appBaseUrl).toBe("https://cul.example.com");
+    expect(prodConfig.cookieSecure).toBe(true);
   });
 });

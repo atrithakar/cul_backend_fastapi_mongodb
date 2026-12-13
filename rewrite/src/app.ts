@@ -23,6 +23,7 @@ export interface AppDependencies {
   tokenService: TokenService;
   rateLimitConfig?: AuthRateLimitConfig;
   tokenRateLimitConfig?: TokenRateLimitConfig;
+  checkReady?: () => Promise<boolean>;
 }
 
 export function createApp({
@@ -31,6 +32,7 @@ export function createApp({
   tokenService,
   rateLimitConfig,
   tokenRateLimitConfig,
+  checkReady,
 }: AppDependencies) {
   const app = express();
   const rootDir = path.resolve(import.meta.dirname, "..");
@@ -49,6 +51,24 @@ export function createApp({
 
   app.get("/ping", (_req, res) => {
     res.type("text/plain").send("A");
+  });
+
+  app.get("/healthz", async (_req, res) => {
+    if (!checkReady) {
+      res.status(200).json({ status: "ok" });
+      return;
+    }
+
+    try {
+      const ok = await checkReady();
+      if (ok) {
+        res.status(200).json({ status: "ok" });
+        return;
+      }
+    } catch {
+      // Handled below with 503
+    }
+    res.status(503).json({ status: "unavailable" });
   });
 
   app.use(createSessionMiddleware(authService, config.cookieSecure));

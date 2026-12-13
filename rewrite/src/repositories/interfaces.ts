@@ -2,8 +2,10 @@ import type {
   ApiTokenRecord,
   AuthUser,
   CreateApiTokenInput,
+  CreateEmailVerificationTokenInput,
   CreateSessionInput,
   CreateUserInput,
+  EmailVerificationTokenRecord,
   SessionRecord,
   User,
 } from "../models/auth.types.js";
@@ -13,6 +15,7 @@ export interface UserRepository {
   findByUsername(username: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
   create(input: CreateUserInput): Promise<User>;
+  markEmailVerified(userId: string, now?: Date): Promise<User | null>;
 }
 
 export interface SessionWithUser {
@@ -41,4 +44,11 @@ export interface ApiTokenRepository {
   revokeForUser(tokenId: string, userId: string, now?: Date): Promise<boolean>;
   revokeByHash(tokenHash: string, now?: Date): Promise<boolean>;
   deleteExpiredOrOldRevoked(now?: Date, revokedRetentionMs?: number): Promise<number>;
+}
+
+export interface EmailVerificationRepository {
+  create(input: CreateEmailVerificationTokenInput): Promise<EmailVerificationTokenRecord>;
+  invalidateUnusedForUser(userId: string): Promise<void>;
+  consumeToken(tokenHash: string, now?: Date): Promise<string | null>;
+  deleteExpiredOrOldUsed(now?: Date, usedRetentionMs?: number): Promise<number>;
 }

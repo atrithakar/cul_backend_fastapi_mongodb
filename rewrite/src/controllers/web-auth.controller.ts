@@ -1,8 +1,17 @@
 import type { Request, Response } from "express";
 import { SESSION_COOKIE_NAME } from "../middleware/session-auth.js";
-import { ConflictError, UnauthorizedError, ValidationError } from "../models/auth.types.js";
+import {
+  ConflictError,
+  EmailNotVerifiedError,
+  UnauthorizedError,
+  ValidationError,
+} from "../models/auth.types.js";
 import type { AuthService } from "../services/auth.service.js";
-import { loginSchema, signupSchema } from "../validators/auth.validator.js";
+import {
+  loginSchema,
+  resendVerificationSchema,
+  signupSchema,
+} from "../validators/auth.validator.js";
 
 function extractFieldErrors(
   issues: { path: PropertyKey[]; message: string }[],
@@ -43,16 +52,23 @@ export class WebAuthController {
     }
 
     let notice: string | null = null;
+    let error: string | null = null;
     if (req.query.registered === "1") {
-      notice = "Account created successfully. Please log in.";
+      notice = "Account created. Please check your email to verify your address before logging in.";
+    } else if (req.query.registered === "warn") {
+      error =
+        "Account created, but we could not send the verification email. Please resend it below.";
+    } else if (req.query.verified === "1") {
+      notice = "Email verified! You can now log in.";
     } else if (req.query.logged_out === "1") {
       notice = "You have been logged out.";
     }
 
     res.render("auth/login", {
       title: "CUL - Login",
-      error: null,
+      error,
       notice,
+      showResendLink: req.query.registered === "warn",
       values: { email: "" },
     });
   };
@@ -70,6 +86,7 @@ export class WebAuthController {
         title: "CUL - Login",
         error: parsed.error.issues[0]?.message ?? "Please check your login details.",
         notice: null,
+        showResendLink: false,
         values: { email: rawEmail },
       });
       return;
@@ -91,6 +108,17 @@ export class WebAuthController {
           title: "CUL - Login",
           error: "Invalid email or password.",
           notice: null,
+          showResendLink: false,
+          values: { email: parsed.data.email },
+        });
+        return;
+      }
+      if (err instanceof EmailNotVerifiedError) {
+        res.status(403).render("auth/login", {
+          title: "CUL - Login",
+          error: err.message,
+          notice: null,
+          showResendLink: true,
           values: { email: parsed.data.email },
         });
         return;
@@ -144,14 +172,14 @@ export class WebAuthController {
     }
 
     try {
-      await this.authService.signup({
+      const result = await this.authService.signup({
         firstName: parsed.data.first_name,
         lastName: parsed.data.last_name,
         email: parsed.data.email,
         username: parsed.data.username,
         password: parsed.data.password,
       });
-      res.redirect(303, "/login?registered=1");
+      res.redirect(303, result.verificationEmailSent ? "/login?registered=1" : "/login?registered=warn");
     } catch (err) {
       if (err instanceof ConflictError) {
         const fieldErrors = err.field ? { [err.field]: err.message } : {};
@@ -186,5 +214,68 @@ export class WebAuthController {
       path: "/",
     });
     res.redirect(303, "/login?logged_out=1");
+  };
+
+  verifyEmail = async (req: Request, res: Response): Promise<void> => {
+    const token = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    try {
+      await this.authService.verifyEmail(token);
+      if (req.authUser) {
+        res.redirect(303, "/profile");
+        return;
+      }
+      res.redirect(303, "/login?verified=1");
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        res.status(400).render("auth/verify-email", {
+          title: "CUL - Email Verification",
+          error: err.message,
+        });
+        return;
+      }
+      throw err;
+    }
+  };
+
+  showResendVerification = (req: Request, res: Response): void => {
+    if (req.authUser) {
+      res.redirect(303, "/profile");
+      return;
+    }
+
+    res.render("auth/resend-verification", {
+      title: "CUL - Resend Verification Email",
+      error: null,
+      notice: null,
+      values: { email: "" },
+    });
+  };
+
+  handleResendVerification = async (req: Request, res: Response): Promise<void> => {
+    if (req.authUser) {
+      res.redirect(303, "/profile");
+      return;
+    }
+
+    const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const parsed = resendVerificationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).render("auth/resend-verification", {
+        title: "CUL - Resend Verification Email",
+        error: parsed.error.issues[0]?.message ?? "Please enter a valid email address.",
+        notice: null,
+        values: { email: rawEmail },
+      });
+      return;
+    }
+
+    await this.authService.resendVerification(parsed.data.email);
+    res.render("auth/resend-verification", {
+      title: "CUL - Resend Verification Email",
+      error: null,
+      notice:
+        "If an unverified account matches that email, a new verification link has been sent.",
+      values: { email: "" },
+    });
   };
 }

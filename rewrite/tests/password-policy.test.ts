@@ -150,13 +150,19 @@ describe("AuthService & signup route breached-password integration", () => {
 
     const config: AppConfig = {
       nodeEnv: "test",
+      host: "127.0.0.1",
       port: 0,
+      dbSsl: false,
+      dbPoolMax: 10,
       csrfSecret: "test-csrf-secret-at-least-32-characters-long",
       sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
       cookieSecure: false,
       trustProxy: false,
       maxUploadBytes: 10_485_760,
       pwnedPasswordsCheck: true,
+      appBaseUrl: "http://localhost:8000",
+      emailFrom: "CUL <no-reply@localhost>",
+      emailVerificationTtlMs: 24 * 60 * 60 * 1000,
     };
 
     const userRepo = new InMemoryUserRepository();

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../../src/db/migrate.js";
 import { ConflictError } from "../../src/models/auth.types.js";
 import { PgApiTokenRepository } from "../../src/repositories/pg-api-token.repository.js";
+import { PgEmailVerificationRepository } from "../../src/repositories/pg-email-verification.repository.js";
 import { PgSessionRepository } from "../../src/repositories/pg-session.repository.js";
 import { PgUserRepository } from "../../src/repositories/pg-user.repository.js";
 
@@ -22,6 +23,7 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
   let userRepo: PgUserRepository;
   let sessionRepo: PgSessionRepository;
   let tokenRepo: PgApiTokenRepository;
+  let verificationRepo: PgEmailVerificationRepository;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: databaseUrlTest });
@@ -35,6 +37,7 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
     userRepo = new PgUserRepository(testPool);
     sessionRepo = new PgSessionRepository(testPool);
     tokenRepo = new PgApiTokenRepository(testPool);
+    verificationRepo = new PgEmailVerificationRepository(testPool);
   });
 
   afterAll(async () => {
@@ -47,7 +50,11 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
 
   it("applies migrations once and is idempotent on subsequent runs", async () => {
     const first = await runMigrations(testPool);
-    expect(first).toEqual(["001_auth_schema.sql", "002_api_tokens.sql"]);
+    expect(first).toEqual([
+      "001_auth_schema.sql",
+      "002_api_tokens.sql",
+      "003_email_verification.sql",
+    ]);
 
     const second = await runMigrations(testPool);
     expect(second).toEqual([]);
@@ -206,5 +213,44 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
 
     expect(await tokenRepo.listByUserId(owner.id)).toHaveLength(0);
     expect(await sessionRepo.findValidWithUser(sessionHash, t0)).toBeNull();
+  });
+
+  it("supports PgEmailVerificationRepository lifecycle, single-use consumption, and cascades", async () => {
+    const user = await userRepo.create({
+      username: "verify_pg_user",
+      email: "verify_pg@example.com",
+      firstName: "Verify",
+      lastName: "User",
+      passwordHash: "$argon2id$v=19$m=19456,t=2,p=1$fake$hash",
+    });
+    expect(user.emailVerifiedAt).toBeNull();
+
+    const now = new Date("2026-06-01T12:00:00Z");
+    const hash1 = crypto.randomBytes(32).toString("hex");
+    const hash2 = crypto.randomBytes(32).toString("hex");
+
+    await verificationRepo.create({
+      userId: user.id,
+      tokenHash: hash1,
+      expiresAt: new Date("2026-06-02T12:00:00Z"),
+    });
+    await verificationRepo.invalidateUnusedForUser(user.id);
+    expect(await verificationRepo.consumeToken(hash1, now)).toBeNull();
+
+    await verificationRepo.create({
+      userId: user.id,
+      tokenHash: hash2,
+      expiresAt: new Date("2026-06-02T12:00:00Z"),
+    });
+    expect(await verificationRepo.consumeToken(hash2, now)).toBe(user.id);
+    expect(await verificationRepo.consumeToken(hash2, now)).toBeNull();
+
+    const verified = await userRepo.markEmailVerified(user.id, now);
+    expect(verified?.emailVerifiedAt?.getTime()).toBe(now.getTime());
+
+    const deleted = await verificationRepo.deleteExpiredOrOldUsed(
+      new Date("2026-07-05T00:00:00Z"),
+    );
+    expect(deleted).toBe(1);
   });
 });
