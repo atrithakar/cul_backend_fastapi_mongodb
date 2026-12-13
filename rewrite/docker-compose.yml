@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: cul-postgres
+    environment:
+      POSTGRES_USER: cul
+      POSTGRES_PASSWORD: cul_dev_password
+      POSTGRES_DB: cul_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - cul_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cul -d cul_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  cul_pg_data:

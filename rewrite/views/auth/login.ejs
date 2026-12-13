@@ -1,0 +1,51 @@
+<%- include("../partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>CUL Registry</h1>
+      <p class="subtitle">Sign in to manage your C/C++ modules</p>
+    </header>
+
+    <% if (notice) { %>
+      <div class="alert alert-success" role="status"><%= notice %></div>
+    <% } %>
+
+    <% if (error) { %>
+      <div class="alert alert-error" role="alert"><%= error %></div>
+    <% } %>
+
+    <form action="/login" method="post" class="auth-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+      <div class="field">
+        <label for="email">Email</label>
+        <input
+          type="email"
+          name="email"
+          id="email"
+          autocomplete="email"
+          value="<%= values.email %>"
+          required
+        >
+      </div>
+
+      <div class="field">
+        <label for="password">Password</label>
+        <input
+          type="password"
+          name="password"
+          id="password"
+          autocomplete="current-password"
+          required
+        >
+      </div>
+
+      <button type="submit" class="btn-primary">Login</button>
+    </form>
+
+    <div class="card-footer">
+      <a href="/signup">Don't have an account? Sign up here</a>
+    </div>
+  </section>
+</main>
+<%- include("../partials/foot") %>

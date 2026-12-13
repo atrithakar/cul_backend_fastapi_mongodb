@@ -1,0 +1,112 @@
+<%- include("../partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>Create Account</h1>
+      <p class="subtitle">Join the CUL C/C++ module registry</p>
+    </header>
+
+    <% if (error) { %>
+      <div class="alert alert-error" role="alert"><%= error %></div>
+    <% } %>
+
+    <div id="client-error" class="alert alert-error hidden" role="alert"></div>
+
+    <form action="/signup" method="post" id="signup-form" class="auth-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+      <div class="field-row">
+        <div class="field">
+          <label for="first_name">First name</label>
+          <input
+            type="text"
+            name="first_name"
+            id="first_name"
+            autocomplete="given-name"
+            maxlength="80"
+            value="<%= values.first_name %>"
+            required
+          >
+          <% if (fieldErrors.first_name) { %>
+            <span class="field-error"><%= fieldErrors.first_name %></span>
+          <% } %>
+        </div>
+
+        <div class="field">
+          <label for="last_name">Last name</label>
+          <input
+            type="text"
+            name="last_name"
+            id="last_name"
+            autocomplete="family-name"
+            maxlength="80"
+            value="<%= values.last_name %>"
+          >
+          <% if (fieldErrors.last_name) { %>
+            <span class="field-error"><%= fieldErrors.last_name %></span>
+          <% } %>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="email">Email</label>
+        <input
+          type="email"
+          name="email"
+          id="email"
+          autocomplete="email"
+          maxlength="254"
+          value="<%= values.email %>"
+          required
+        >
+        <% if (fieldErrors.email) { %>
+          <span class="field-error"><%= fieldErrors.email %></span>
+        <% } %>
+      </div>
+
+      <div class="field">
+        <label for="username">Username</label>
+        <input
+          type="text"
+          name="username"
+          id="username"
+          autocomplete="username"
+          minlength="3"
+          maxlength="32"
+          pattern="[a-zA-Z0-9_]{3,32}"
+          value="<%= values.username %>"
+          required
+        >
+        <span class="field-hint">3–32 characters: letters, numbers, underscores</span>
+        <% if (fieldErrors.username) { %>
+          <span class="field-error"><%= fieldErrors.username %></span>
+        <% } %>
+      </div>
+
+      <div class="field">
+        <label for="password">Password</label>
+        <input
+          type="password"
+          name="password"
+          id="password"
+          autocomplete="new-password"
+          minlength="8"
+          maxlength="128"
+          required
+        >
+        <span class="field-hint">At least 8 characters</span>
+        <% if (fieldErrors.password) { %>
+          <span class="field-error"><%= fieldErrors.password %></span>
+        <% } %>
+      </div>
+
+      <button type="submit" class="btn-primary">Sign Up</button>
+    </form>
+
+    <div class="card-footer">
+      <a href="/login">Already have an account? Login here</a>
+    </div>
+  </section>
+</main>
+<script src="/static/js/signup.js" defer></script>
+<%- include("../partials/foot") %>

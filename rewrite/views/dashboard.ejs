@@ -1,0 +1,30 @@
+<%- include("./partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>Welcome, @<%= user.username %></h1>
+      <p class="subtitle">Signed in to CUL Registry</p>
+    </header>
+
+    <dl class="profile-summary">
+      <div>
+        <dt>Name</dt>
+        <dd><%= user.firstName %><%= user.lastName ? ` ${user.lastName}` : "" %></dd>
+      </div>
+      <div>
+        <dt>Username</dt>
+        <dd>@<%= user.username %></dd>
+      </div>
+      <div>
+        <dt>Email</dt>
+        <dd><%= user.email %></dd>
+      </div>
+    </dl>
+
+    <form action="/logout" method="post" class="auth-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button type="submit" class="btn-secondary">Log Out</button>
+    </form>
+  </section>
+</main>
+<%- include("./partials/foot") %>

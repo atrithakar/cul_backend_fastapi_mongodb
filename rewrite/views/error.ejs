@@ -1,0 +1,13 @@
+<%- include("./partials/head") %>
+<main class="container">
+  <section class="card">
+    <header class="card-header">
+      <h1>Error <%= statusCode %></h1>
+      <p class="subtitle"><%= message %></p>
+    </header>
+    <div class="card-footer">
+      <a href="/">Return home</a>
+    </div>
+  </section>
+</main>
+<%- include("./partials/foot") %>

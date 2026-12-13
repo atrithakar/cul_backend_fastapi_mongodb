@@ -1,0 +1,317 @@
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import type { AppConfig } from "../src/config/env.js";
+import { AuthService } from "../src/services/auth.service.js";
+import { Argon2PasswordService } from "../src/services/password.service.js";
+import { InMemorySessionRepository, InMemoryUserRepository } from "./helpers/memory-repos.js";
+
+function extractCsrfToken(html: string): string {
+  const match = html.match(/name="_csrf"\s+value="([^"]+)"/);
+  if (!match?.[1]) {
+    throw new Error("Could not find _csrf hidden input in HTML");
+  }
+  return match[1];
+}
+
+function mergeCookies(existing: Map<string, string>, setCookies: string[]): string {
+  for (const header of setCookies) {
+    const [pair] = header.split(";");
+    if (!pair) continue;
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const val = pair.slice(eq + 1).trim();
+    if (val === "") {
+      existing.delete(name);
+    } else {
+      existing.set(name, val);
+    }
+  }
+  return Array.from(existing.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+describe("Web & API Auth Routes", () => {
+  const closers: (() => Promise<void>)[] = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      const close = closers.pop();
+      if (close) await close();
+    }
+  });
+
+  async function startTestServer(maxLoginAttempts = 15) {
+    const config: AppConfig = {
+      nodeEnv: "test",
+      port: 0,
+      csrfSecret: "test-csrf-secret-at-least-32-characters-long",
+      sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
+      cookieSecure: false,
+      trustProxy: false,
+    };
+
+    const userRepo = new InMemoryUserRepository();
+    const sessionRepo = new InMemorySessionRepository(userRepo);
+    const passwordService = new Argon2PasswordService();
+    const authService = new AuthService(
+      userRepo,
+      sessionRepo,
+      passwordService,
+      config.sessionTtlMs,
+    );
+
+    const app = createApp({
+      config,
+      authService,
+      rateLimitConfig: { windowMs: 60_000, maxLoginAttempts, maxSignupAttempts: 10 },
+    });
+
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const srv = app.listen(0, "127.0.0.1", () => resolve(srv));
+    });
+
+    closers.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((err) => (err ? reject(err) : resolve()));
+        }),
+    );
+
+    const addr = server.address() as AddressInfo;
+    return { baseUrl: `http://127.0.0.1:${addr.port}` };
+  }
+
+  it("renders login and signup pages with security headers and CSRF tokens", async () => {
+    const { baseUrl } = await startTestServer();
+
+    const loginRes = await fetch(`${baseUrl}/login`);
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(loginRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(loginRes.headers.get("content-security-policy")).toContain("script-src 'self'");
+
+    const loginHtml = await loginRes.text();
+    expect(loginHtml).toContain('action="/login"');
+    expect(extractCsrfToken(loginHtml)).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{64}$/);
+
+    const signupRes = await fetch(`${baseUrl}/signup`);
+    expect(signupRes.status).toBe(200);
+    const signupHtml = await signupRes.text();
+    expect(signupHtml).toContain('action="/signup"');
+    expect(extractCsrfToken(signupHtml)).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{64}$/);
+  });
+
+  it("rejects POST /signup and POST /login without a valid CSRF token", async () => {
+    const { baseUrl } = await startTestServer();
+
+    const res = await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada@example.com",
+        username: "ada_dev",
+        password: "strong-password-123",
+      }),
+    });
+
+    expect(res.status).toBe(403);
+  });
+
+  it("completes signup, login, /api/v1/me, and logout flow", async () => {
+    const { baseUrl } = await startTestServer();
+    const jar = new Map<string, string>();
+
+    // 1. Load signup page & CSRF token
+    const signupPage = await fetch(`${baseUrl}/signup`);
+    const cookieHeader1 = mergeCookies(jar, signupPage.headers.getSetCookie());
+    expect(signupPage.headers.getSetCookie().join(";")).toContain("HttpOnly");
+    expect(signupPage.headers.getSetCookie().join(";")).toContain("SameSite=Lax");
+    const signupCsrf = extractCsrfToken(await signupPage.text());
+
+    // 2. Submit invalid signup -> 400 with preserved fields
+    const badSignup = await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: signupCsrf,
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada@example.com",
+        username: "ab", // too short
+        password: "short",
+      }),
+    });
+    expect(badSignup.status).toBe(400);
+    const badSignupHtml = await badSignup.text();
+    expect(badSignupHtml).toContain('value="ada@example.com"');
+    const retryCsrf = extractCsrfToken(badSignupHtml);
+
+    // 3. Submit valid signup -> 303 to /login?registered=1
+    const goodSignup = await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: retryCsrf,
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada@example.com",
+        username: "ada_dev",
+        password: "correct-horse-battery",
+      }),
+    });
+    expect(goodSignup.status).toBe(303);
+    expect(goodSignup.headers.get("location")).toBe("/login?registered=1");
+
+    // 4. Duplicate signup -> 409
+    const dupSignup = await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: retryCsrf,
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada@example.com",
+        username: "ada_dev2",
+        password: "correct-horse-battery",
+      }),
+    });
+    expect(dupSignup.status).toBe(409);
+
+    // 5. Unauthenticated /api/v1/me -> 401
+    const unauthedMe = await fetch(`${baseUrl}/api/v1/me`);
+    expect(unauthedMe.status).toBe(401);
+
+    // 6. Load login page & submit wrong password -> 401
+    const loginPage = await fetch(`${baseUrl}/login?registered=1`, {
+      headers: { cookie: cookieHeader1 },
+    });
+    const loginHtml = await loginPage.text();
+    expect(loginHtml).toContain("Account created successfully");
+    const loginCsrf = extractCsrfToken(loginHtml);
+
+    const wrongLogin = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: loginCsrf,
+        email: "ada@example.com",
+        password: "wrong-password",
+      }),
+    });
+    expect(wrongLogin.status).toBe(401);
+    expect(await wrongLogin.text()).toContain("Invalid email or password.");
+
+    // 7. Submit valid login -> 303 to /, sets HttpOnly session cookie
+    const goodLogin = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader1,
+      },
+      body: new URLSearchParams({
+        _csrf: loginCsrf,
+        email: "ADA@example.com",
+        password: "correct-horse-battery",
+      }),
+    });
+    expect(goodLogin.status).toBe(303);
+    expect(goodLogin.headers.get("location")).toBe("/");
+    const sessionCookies = goodLogin.headers.getSetCookie();
+    expect(sessionCookies.join(";")).toContain("cul_session=");
+    expect(sessionCookies.join(";")).toContain("HttpOnly");
+    const authedCookieHeader = mergeCookies(jar, sessionCookies);
+
+    // 8. Access dashboard & /api/v1/me while authenticated
+    const dashRes = await fetch(`${baseUrl}/`, { headers: { cookie: authedCookieHeader } });
+    expect(dashRes.status).toBe(200);
+    const dashHtml = await dashRes.text();
+    expect(dashHtml).toContain("@ada_dev");
+    const logoutCsrf = extractCsrfToken(dashHtml);
+
+    const meRes = await fetch(`${baseUrl}/api/v1/me`, {
+      headers: { cookie: authedCookieHeader },
+    });
+    expect(meRes.status).toBe(200);
+    const meJson = (await meRes.json()) as { user: Record<string, unknown> };
+    expect(meJson.user.username).toBe("ada_dev");
+    expect(meJson.user.email).toBe("ada@example.com");
+    expect(meJson.user.passwordHash).toBeUndefined();
+
+    // 9. Logout via POST /logout -> clears session
+    const logoutRes = await fetch(`${baseUrl}/logout`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: authedCookieHeader,
+      },
+      body: new URLSearchParams({ _csrf: logoutCsrf }),
+    });
+    expect(logoutRes.status).toBe(303);
+    expect(logoutRes.headers.get("location")).toBe("/login?logged_out=1");
+
+    const meAfterLogout = await fetch(`${baseUrl}/api/v1/me`, {
+      headers: { cookie: authedCookieHeader },
+    });
+    expect(meAfterLogout.status).toBe(401);
+  });
+
+  it("rate limits repeated login attempts", async () => {
+    const { baseUrl } = await startTestServer(2);
+    const jar = new Map<string, string>();
+
+    const loginPage = await fetch(`${baseUrl}/login`);
+    const cookieHeader = mergeCookies(jar, loginPage.headers.getSetCookie());
+    const csrf = extractCsrfToken(await loginPage.text());
+
+    for (let i = 0; i < 2; i += 1) {
+      const res = await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: cookieHeader,
+        },
+        body: new URLSearchParams({
+          _csrf: csrf,
+          email: "test@example.com",
+          password: "wrong-password",
+        }),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    const limitedRes = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader,
+      },
+      body: new URLSearchParams({
+        _csrf: csrf,
+        email: "test@example.com",
+        password: "wrong-password",
+      }),
+    });
+    expect(limitedRes.status).toBe(429);
+    expect(await limitedRes.text()).toContain("Too many login attempts");
+  });
+});
