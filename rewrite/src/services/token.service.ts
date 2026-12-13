@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  ConflictError,
   NotFoundError,
   type ApiTokenRecord,
   type ApiTokenStatus,
@@ -8,6 +9,7 @@ import {
 } from "../models/auth.types.js";
 import type { ApiTokenRepository } from "../repositories/interfaces.js";
 
+export const MAX_ACTIVE_TOKENS_PER_USER = 25;
 const RAW_TOKEN_REGEX = /^cul_[0-9a-f]{64}$/i;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LAST_USED_THROTTLE_MS = 60_000;
@@ -50,7 +52,10 @@ export interface AuthenticatedTokenResult {
 }
 
 export class TokenService {
-  constructor(private readonly tokens: ApiTokenRepository) {}
+  constructor(
+    private readonly tokens: ApiTokenRepository,
+    private readonly maxActiveTokens = MAX_ACTIVE_TOKENS_PER_USER,
+  ) {}
 
   async create(
     userId: string,
@@ -58,6 +63,13 @@ export class TokenService {
     expiresInDays?: number | null,
     now = new Date(),
   ): Promise<CreateTokenResult> {
+    const activeCount = await this.tokens.countActiveByUserId(userId, now);
+    if (activeCount >= this.maxActiveTokens) {
+      throw new ConflictError(
+        `You can have at most ${this.maxActiveTokens} active API tokens. Revoke an unused token first.`,
+      );
+    }
+
     const rawToken = `cul_${crypto.randomBytes(32).toString("hex")}`;
     const tokenHash = hashApiToken(rawToken);
     const expiresAt =

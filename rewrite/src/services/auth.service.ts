@@ -2,11 +2,16 @@ import crypto from "node:crypto";
 import {
   ConflictError,
   UnauthorizedError,
+  ValidationError,
   type AuthUser,
   type User,
 } from "../models/auth.types.js";
 import type { SessionRepository, UserRepository } from "../repositories/interfaces.js";
 import type { PasswordService } from "./password.service.js";
+import {
+  type BreachedPasswordChecker,
+  NoopBreachedPasswordChecker,
+} from "./pwned-passwords.service.js";
 
 export interface SignupParams {
   firstName: string;
@@ -46,6 +51,7 @@ export class AuthService {
     private readonly sessions: SessionRepository,
     private readonly passwords: PasswordService,
     private readonly sessionTtlMs: number,
+    private readonly breachedPasswords: BreachedPasswordChecker = new NoopBreachedPasswordChecker(),
   ) {}
 
   async signup(params: SignupParams): Promise<AuthUser> {
@@ -64,6 +70,13 @@ export class AuthService {
     }
     if (existingUsername) {
       throw new ConflictError("Username is already taken", "username");
+    }
+
+    if (await this.breachedPasswords.isBreached(params.password)) {
+      throw new ValidationError(
+        "This password has appeared in a known data breach. Please choose a different password.",
+        "password",
+      );
     }
 
     const passwordHash = await this.passwords.hash(params.password);

@@ -15,7 +15,7 @@ npm install
 cp .env.example .env
 ```
 
-Start PostgreSQL with Docker Compose, apply migrations, and launch the dev server:
+Start PostgreSQL with Docker Compose (bound to `127.0.0.1:5432` for **local development only** — do not use `docker-compose.yml` in production), apply migrations, and launch the dev server:
 
 ```bash
 sudo systemctl start docker   # if the Docker daemon is not running
@@ -67,3 +67,4 @@ If `DATABASE_URL_TEST` is unset, `npm run test:integration` skips the suite with
 | `COOKIE_SECURE` | `false` | Set `Secure` cookie flag (always `true` in production) |
 | `TRUST_PROXY` | `false` | `false` or a non-negative integer hop count (e.g. `1`); literal `true` is rejected |
 | `MAX_UPLOAD_BYTES` | `10485760` | Maximum upload body size in bytes (10 MiB default, minimum `1024`) |
+| `PWNED_PASSWORDS_CHECK` | `true` in prod, `false` otherwise | Query HIBP range API on signup (fails open on errors/timeouts) |

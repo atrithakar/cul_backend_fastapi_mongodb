@@ -35,6 +35,7 @@ export interface ApiTokenWithUser {
 export interface ApiTokenRepository {
   create(input: CreateApiTokenInput): Promise<ApiTokenRecord>;
   listByUserId(userId: string): Promise<ApiTokenRecord[]>;
+  countActiveByUserId(userId: string, now?: Date): Promise<number>;
   findActiveWithUserByHash(tokenHash: string, now?: Date): Promise<ApiTokenWithUser | null>;
   touchLastUsed(tokenId: string, now: Date, minAgeMs: number): Promise<void>;
   revokeForUser(tokenId: string, userId: string, now?: Date): Promise<boolean>;

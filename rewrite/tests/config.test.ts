@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/env.js";
 
@@ -29,5 +31,39 @@ describe("loadConfig MAX_UPLOAD_BYTES", () => {
     expect(loadConfig({ NODE_ENV: "test" }).maxUploadBytes).toBe(10_485_760);
     expect(loadConfig({ NODE_ENV: "test", MAX_UPLOAD_BYTES: "2048" }).maxUploadBytes).toBe(2048);
     expect(() => loadConfig({ NODE_ENV: "test", MAX_UPLOAD_BYTES: "512" })).toThrow();
+  });
+});
+
+describe("loadConfig PWNED_PASSWORDS_CHECK", () => {
+  it("defaults to true in production and false otherwise, with explicit override", () => {
+    expect(loadConfig({ NODE_ENV: "development" }).pwnedPasswordsCheck).toBe(false);
+    expect(loadConfig({ NODE_ENV: "test" }).pwnedPasswordsCheck).toBe(false);
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgresql://u:p@localhost:5432/db",
+        CSRF_SECRET: "x".repeat(32),
+      }).pwnedPasswordsCheck,
+    ).toBe(true);
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgresql://u:p@localhost:5432/db",
+        CSRF_SECRET: "x".repeat(32),
+        PWNED_PASSWORDS_CHECK: "false",
+      }).pwnedPasswordsCheck,
+    ).toBe(false);
+    expect(
+      loadConfig({ NODE_ENV: "development", PWNED_PASSWORDS_CHECK: "true" }).pwnedPasswordsCheck,
+    ).toBe(true);
+  });
+});
+
+describe("docker-compose.yml local dev safety", () => {
+  it("binds Postgres to loopback only and documents local-dev-only usage", () => {
+    const composePath = path.resolve(import.meta.dirname, "..", "docker-compose.yml");
+    const contents = fs.readFileSync(composePath, "utf8");
+    expect(contents).toContain('"127.0.0.1:5432:5432"');
+    expect(contents.toLowerCase()).toContain("local development only");
   });
 });

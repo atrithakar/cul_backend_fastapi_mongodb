@@ -7,6 +7,10 @@ import { PgSessionRepository } from "./repositories/pg-session.repository.js";
 import { PgUserRepository } from "./repositories/pg-user.repository.js";
 import { AuthService } from "./services/auth.service.js";
 import { Argon2PasswordService } from "./services/password.service.js";
+import {
+  HibpBreachedPasswordChecker,
+  NoopBreachedPasswordChecker,
+} from "./services/pwned-passwords.service.js";
 import { TokenService } from "./services/token.service.js";
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
@@ -28,11 +32,16 @@ export function startServer() {
     console.error("[startup] Failed to warm up Argon2 dummy hash:", err);
   });
 
+  const breachedChecker = config.pwnedPasswordsCheck
+    ? new HibpBreachedPasswordChecker()
+    : new NoopBreachedPasswordChecker();
+
   const authService = new AuthService(
     userRepo,
     sessionRepo,
     passwordService,
     config.sessionTtlMs,
+    breachedChecker,
   );
   const tokenService = new TokenService(tokenRepo);
 

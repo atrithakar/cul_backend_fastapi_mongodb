@@ -127,3 +127,12 @@ export class PayloadTooLargeError extends AppError {
     super(413, "PAYLOAD_TOO_LARGE", message);
   }
 }
+
+export class ValidationError extends AppError {
+  readonly field?: string;
+
+  constructor(message: string, field?: string) {
+    super(400, "VALIDATION_ERROR", message);
+    this.field = field;
+  }
+}

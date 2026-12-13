@@ -61,6 +61,18 @@ export class PgApiTokenRepository implements ApiTokenRepository {
     return result.rows.map(mapTokenRow);
   }
 
+  async countActiveByUserId(userId: string, now = new Date()): Promise<number> {
+    const result = await this.pool.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+       FROM api_tokens
+       WHERE user_id = $1
+         AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > $2)`,
+      [userId, now],
+    );
+    return result.rows[0]?.count ?? 0;
+  }
+
   async findActiveWithUserByHash(
     tokenHash: string,
     now = new Date(),

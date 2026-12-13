@@ -148,6 +148,20 @@ export class InMemoryApiTokenRepository implements ApiTokenRepository {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
+  async countActiveByUserId(userId: string, now = new Date()): Promise<number> {
+    let count = 0;
+    for (const token of this.tokens.values()) {
+      if (
+        token.userId === userId &&
+        token.revokedAt === null &&
+        (token.expiresAt === null || token.expiresAt > now)
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   async findActiveWithUserByHash(
     tokenHash: string,
     now = new Date(),

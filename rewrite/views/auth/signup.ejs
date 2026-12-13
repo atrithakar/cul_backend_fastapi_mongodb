@@ -90,11 +90,11 @@
           name="password"
           id="password"
           autocomplete="new-password"
-          minlength="8"
-          maxlength="64"
+          minlength="10"
+          maxlength="128"
           required
         >
-        <span class="field-hint">8–64 characters, including 1 uppercase letter, 1 number, and 1 special character</span>
+        <span class="field-hint">10–128 characters, including 1 uppercase letter, 1 number, and 1 special character. Must not contain your username or email.</span>
         <% if (fieldErrors.password) { %>
           <span class="field-error"><%= fieldErrors.password %></span>
         <% } %>

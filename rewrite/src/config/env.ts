@@ -49,6 +49,7 @@ const envSchema = z
     COOKIE_SECURE: booleanString,
     TRUST_PROXY: trustProxySchema,
     MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).default(10_485_760),
+    PWNED_PASSWORDS_CHECK: z.enum(["true", "false"]).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === "production") {
@@ -84,6 +85,7 @@ export interface AppConfig {
   cookieSecure: boolean;
   trustProxy: number | false;
   maxUploadBytes: number;
+  pwnedPasswordsCheck: boolean;
 }
 
 /**
@@ -104,5 +106,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cookieSecure: parsed.NODE_ENV === "production" ? true : parsed.COOKIE_SECURE,
     trustProxy: parsed.TRUST_PROXY,
     maxUploadBytes: parsed.MAX_UPLOAD_BYTES,
+    pwnedPasswordsCheck:
+      parsed.PWNED_PASSWORDS_CHECK !== undefined
+        ? parsed.PWNED_PASSWORDS_CHECK === "true"
+        : parsed.NODE_ENV === "production",
   };
 }

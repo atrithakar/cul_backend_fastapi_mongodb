@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { ConflictError } from "../models/auth.types.js";
 import type { TokenService } from "../services/token.service.js";
 import { createTokenSchema } from "../validators/auth.validator.js";
 
@@ -40,25 +41,41 @@ export class WebTokensController {
       return;
     }
 
-    const created = await this.tokenService.create(
-      req.authUser!.id,
-      parsed.data.name,
-      parsed.data.expires_in_days,
-    );
-    const tokens = await this.tokenService.listForUser(req.authUser!.id);
+    try {
+      const created = await this.tokenService.create(
+        req.authUser!.id,
+        parsed.data.name,
+        parsed.data.expires_in_days,
+      );
+      const tokens = await this.tokenService.listForUser(req.authUser!.id);
 
-    res.status(201).render("tokens", {
-      title: "CUL - API Tokens",
-      tokens,
-      newToken: {
-        name: created.token.name,
-        rawToken: created.rawToken,
-        expiresAt: created.token.expiresAt,
-      },
-      error: null,
-      notice: null,
-      values: { name: "", expires_in_days: "" },
-    });
+      res.status(201).render("tokens", {
+        title: "CUL - API Tokens",
+        tokens,
+        newToken: {
+          name: created.token.name,
+          rawToken: created.rawToken,
+          expiresAt: created.token.expiresAt,
+        },
+        error: null,
+        notice: null,
+        values: { name: "", expires_in_days: "" },
+      });
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        const tokens = await this.tokenService.listForUser(req.authUser!.id);
+        res.status(409).render("tokens", {
+          title: "CUL - API Tokens",
+          tokens,
+          newToken: null,
+          error: err.message,
+          notice: null,
+          values,
+        });
+        return;
+      }
+      throw err;
+    }
   };
 
   revokeToken = async (req: Request, res: Response): Promise<void> => {

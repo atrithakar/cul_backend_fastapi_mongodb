@@ -49,7 +49,11 @@ describe("Web & API Auth Routes", () => {
   });
 
   async function startTestServer(
-    options: { maxLoginAttempts?: number; trustProxy?: number | false } = {},
+    options: {
+      maxLoginAttempts?: number;
+      trustProxy?: number | false;
+      cookieSecure?: boolean;
+    } = {},
   ) {
     const maxLoginAttempts = options.maxLoginAttempts ?? 15;
     const config: AppConfig = {
@@ -57,9 +61,10 @@ describe("Web & API Auth Routes", () => {
       port: 0,
       csrfSecret: "test-csrf-secret-at-least-32-characters-long",
       sessionTtlMs: 15 * 24 * 60 * 60 * 1000,
-      cookieSecure: false,
+      cookieSecure: options.cookieSecure ?? false,
       trustProxy: options.trustProxy ?? false,
       maxUploadBytes: 10_485_760,
+      pwnedPasswordsCheck: false,
     };
 
     const userRepo = new InMemoryUserRepository();
@@ -141,7 +146,7 @@ describe("Web & API Auth Routes", () => {
         last_name: "Lovelace",
         email: "ada@example.com",
         username: "ada_dev",
-        password: "strong-password-123",
+        password: "Violet-Falcon-99!",
       }),
     });
 
@@ -194,7 +199,7 @@ describe("Web & API Auth Routes", () => {
         last_name: "Lovelace",
         email: "ada@example.com",
         username: "ada_dev",
-        password: "Correct-Horse-1",
+        password: "Violet-Falcon-99!",
       }),
     });
     expect(goodSignup.status).toBe(303);
@@ -213,7 +218,7 @@ describe("Web & API Auth Routes", () => {
         last_name: "Lovelace",
         email: "ada@example.com",
         username: "ada_dev2",
-        password: "Correct-Horse-1",
+        password: "Violet-Falcon-99!",
       }),
     });
     expect(dupSignup.status).toBe(409);
@@ -256,7 +261,7 @@ describe("Web & API Auth Routes", () => {
       body: new URLSearchParams({
         _csrf: loginCsrf,
         email: "ADA@example.com",
-        password: "Correct-Horse-1",
+        password: "Violet-Falcon-99!",
       }),
     });
     expect(goodLogin.status).toBe(303);
@@ -364,7 +369,7 @@ describe("Web & API Auth Routes", () => {
     expect(await limitedRes.text()).toContain("Too many login attempts");
   });
 
-  it("enforces password complexity and length bounds on signup", async () => {
+  it("enforces password length, complexity, and personal-info rules on signup", async () => {
     const { baseUrl } = await startTestServer();
     const jar = new Map<string, string>();
 
@@ -373,12 +378,14 @@ describe("Web & API Auth Routes", () => {
     const csrf = extractCsrfToken(await signupPage.text());
 
     const invalidPasswords = [
-      "Ab1!xyz", // 7 chars (too short)
-      `${"A1!".padEnd(65, "a")}`, // 65 chars (too long)
-      "lowercase1!", // missing uppercase
-      "Uppercase!", // missing number
-      "Uppercase1", // missing special character
-      "Uppercase 1", // space is not counted as special character
+      "Short1!ab", // 9 chars (too short)
+      `A1!${"a".repeat(126)}`, // 129 chars (too long)
+      "lowercase1!xyz", // missing uppercase
+      "Uppercase!xyz", // missing digit
+      "Uppercase1xyz", // missing special char
+      "Uppercase 1xyz", // space is not counted as special char
+      "My_ada_dev_9!", // contains username (>= 4 chars)
+      "Secret_Ada.Lovelace_9!", // contains email local part (>= 4 chars, case-insensitive)
     ];
 
     for (const password of invalidPasswords) {
@@ -392,13 +399,31 @@ describe("Web & API Auth Routes", () => {
           _csrf: csrf,
           first_name: "Ada",
           last_name: "Lovelace",
-          email: "ada@example.com",
+          email: "ada.lovelace@example.com",
           username: "ada_dev",
           password,
         }),
       });
       expect(res.status).toBe(400);
     }
+
+    const okRes = await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: cookieHeader,
+      },
+      body: new URLSearchParams({
+        _csrf: csrf,
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada.lovelace@example.com",
+        username: "ada_dev",
+        password: "Velvet-Pine-9!",
+      }),
+    });
+    expect(okRes.status).toBe(303);
   });
 
   it("keys rate limiter on X-Forwarded-For only when trustProxy hop count is enabled", async () => {
@@ -490,5 +515,38 @@ describe("Web & API Auth Routes", () => {
       }),
     });
     expect(secondSpoofed.status).toBe(429);
+  });
+
+  it("sets HTTP hardening headers, conditional HSTS, and Cache-Control: no-store except on static files", async () => {
+    const insecure = await startTestServer({ cookieSecure: false });
+
+    const pageRes = await fetch(`${insecure.baseUrl}/login`);
+    expect(pageRes.status).toBe(200);
+    expect(pageRes.headers.get("x-powered-by")).toBeNull();
+    expect(pageRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(pageRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(pageRes.headers.get("referrer-policy")).toBe("same-origin");
+    const csp = pageRes.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("base-uri 'self'");
+    expect(csp).toContain("object-src 'none'");
+    expect(pageRes.headers.get("strict-transport-security")).toBeNull();
+    expect(pageRes.headers.get("cache-control")).toBe("no-store");
+
+    const redirectRes = await fetch(`${insecure.baseUrl}/profile`, { redirect: "manual" });
+    expect(redirectRes.status).toBe(303);
+    expect(redirectRes.headers.get("cache-control")).toBe("no-store");
+
+    const apiRes = await fetch(`${insecure.baseUrl}/api/v1/me`);
+    expect(apiRes.status).toBe(401);
+    expect(apiRes.headers.get("cache-control")).toBe("no-store");
+
+    const staticRes = await fetch(`${insecure.baseUrl}/static/css/auth.css`);
+    expect(staticRes.status).toBe(200);
+    expect(staticRes.headers.get("cache-control")).not.toContain("no-store");
+
+    const secure = await startTestServer({ cookieSecure: true });
+    const hstsRes = await fetch(`${secure.baseUrl}/`);
+    expect(hstsRes.status).toBe(200);
+    expect(hstsRes.headers.get("strict-transport-security")).toBe("max-age=15552000");
   });
 });

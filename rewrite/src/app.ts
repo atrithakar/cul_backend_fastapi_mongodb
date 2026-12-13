@@ -5,7 +5,11 @@ import { ApiAuthController } from "./controllers/api-auth.controller.js";
 import { WebAuthController } from "./controllers/web-auth.controller.js";
 import { WebTokensController } from "./controllers/web-tokens.controller.js";
 import { createCsrfMiddleware } from "./middleware/csrf.js";
-import { errorHandler, notFoundHandler, securityHeaders } from "./middleware/error-handler.js";
+import {
+  createSecurityHeaders,
+  errorHandler,
+  notFoundHandler,
+} from "./middleware/error-handler.js";
 import { createSessionMiddleware } from "./middleware/session-auth.js";
 import { createApiAuthRouter } from "./routes/api-auth.routes.js";
 import { type AuthRateLimitConfig, createWebAuthRouter } from "./routes/web-auth.routes.js";
@@ -31,21 +35,26 @@ export function createApp({
   const app = express();
   const rootDir = path.resolve(import.meta.dirname, "..");
 
+  app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy);
   app.set("view engine", "ejs");
   app.set("views", path.join(rootDir, "views"));
 
-  app.use(securityHeaders);
+  app.use(createSecurityHeaders(config.cookieSecure));
   app.use("/static", express.static(path.join(rootDir, "public")));
+  app.use((_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
 
   app.get("/ping", (_req, res) => {
     res.type("text/plain").send("A");
   });
 
-  app.use(createSessionMiddleware(authService, tokenService, config.cookieSecure));
+  app.use(createSessionMiddleware(authService, config.cookieSecure));
 
   const apiAuthController = new ApiAuthController(tokenService);
-  app.use("/api/v1", createApiAuthRouter(apiAuthController));
+  app.use("/api/v1", createApiAuthRouter(apiAuthController, tokenService));
 
   const csrfMiddleware = createCsrfMiddleware({
     csrfSecret: config.csrfSecret,

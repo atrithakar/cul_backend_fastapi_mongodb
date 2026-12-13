@@ -167,6 +167,7 @@ describe("API & Web Token Routes", () => {
       cookieSecure: false,
       trustProxy: false,
       maxUploadBytes: 10_485_760,
+      pwnedPasswordsCheck: false,
     };
 
     const userRepo = new InMemoryUserRepository();
@@ -376,5 +377,109 @@ describe("API & Web Token Routes", () => {
       headers: { authorization: `Bearer ${rawToken}` },
     });
     expect(meAfterRevoke.status).toBe(401);
+  });
+
+  it("ignores Bearer and garbage Authorization headers on web UI routes", async () => {
+    const { baseUrl, authService, tokenService } = await setupServer();
+    const user = await authService.signup({
+      firstName: "Ada",
+      lastName: "Lovelace",
+      username: "ada_web_iso",
+      email: "ada_iso@example.com",
+      password: "Correct-Horse-1",
+    });
+    const { rawToken } = await tokenService.create(user.id, "cli-stolen");
+
+    // Valid Bearer token on GET /profile and GET /tokens is treated as anonymous -> 303 to /login
+    const profileRes = await fetch(`${baseUrl}/profile`, {
+      redirect: "manual",
+      headers: { authorization: `Bearer ${rawToken}` },
+    });
+    expect(profileRes.status).toBe(303);
+    expect(profileRes.headers.get("location")).toBe("/login");
+
+    const tokensRes = await fetch(`${baseUrl}/tokens`, {
+      redirect: "manual",
+      headers: { authorization: `Bearer ${rawToken}` },
+    });
+    expect(tokensRes.status).toBe(303);
+    expect(tokensRes.headers.get("location")).toBe("/login");
+
+    // Valid Bearer token + valid CSRF cookie/token on POST /tokens -> still anonymous (303 to /login)
+    const jar = new Map<string, string>();
+    const loginPage = await fetch(`${baseUrl}/login`);
+    const csrfCookie = mergeCookies(jar, loginPage.headers.getSetCookie());
+    const csrfToken = extractCsrfToken(await loginPage.text());
+
+    const postTokensRes = await fetch(`${baseUrl}/tokens`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: csrfCookie,
+        authorization: `Bearer ${rawToken}`,
+      },
+      body: new URLSearchParams({ _csrf: csrfToken, name: "minted-via-bearer" }),
+    });
+    expect(postTokensRes.status).toBe(303);
+    expect(postTokensRes.headers.get("location")).toBe("/login");
+
+    // Garbage Authorization header on web pages does not cause 401
+    const garbageHome = await fetch(`${baseUrl}/`, {
+      headers: { authorization: "Bearer totally-garbage-token" },
+    });
+    expect(garbageHome.status).toBe(200);
+
+    const garbageProfile = await fetch(`${baseUrl}/profile`, {
+      redirect: "manual",
+      headers: { authorization: "Bearer totally-garbage-token" },
+    });
+    expect(garbageProfile.status).toBe(303);
+    expect(garbageProfile.headers.get("location")).toBe("/login");
+  });
+
+  it("caps active tokens at 25 per user and returns 409 on the web page when exceeded", async () => {
+    const { baseUrl, authService, tokenService } = await setupServer(100);
+    const user = await authService.signup({
+      firstName: "Cap",
+      lastName: "Tester",
+      username: "cap_tester",
+      email: "cap@example.com",
+      password: "violet-falcon-river-99",
+    });
+
+    // Create 25 active tokens directly, then try creating a 26th via POST /tokens
+    for (let i = 1; i <= 25; i += 1) {
+      await tokenService.create(user.id, `tok-${i}`);
+    }
+
+    const { cookie } = await loginViaWeb(baseUrl, "cap@example.com", "violet-falcon-river-99");
+    const page = await fetch(`${baseUrl}/tokens`, { headers: { cookie } });
+    const csrf = extractCsrfToken(await page.text());
+
+    const overCapRes = await fetch(`${baseUrl}/tokens`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie,
+      },
+      body: new URLSearchParams({ _csrf: csrf, name: "tok-26", expires_in_days: "" }),
+    });
+    expect(overCapRes.status).toBe(409);
+    expect(await overCapRes.text()).toContain("at most 25 active API tokens");
+
+    // Revoking one token frees a slot
+    const list = await tokenService.listForUser(user.id);
+    await tokenService.revokeOwnToken(list[0]!.id, user.id);
+
+    const retryRes = await fetch(`${baseUrl}/tokens`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie,
+      },
+      body: new URLSearchParams({ _csrf: csrf, name: "tok-replacement", expires_in_days: "" }),
+    });
+    expect(retryRes.status).toBe(201);
   });
 });

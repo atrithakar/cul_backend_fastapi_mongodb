@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { SESSION_COOKIE_NAME } from "../middleware/session-auth.js";
-import { ConflictError, UnauthorizedError } from "../models/auth.types.js";
+import { ConflictError, UnauthorizedError, ValidationError } from "../models/auth.types.js";
 import type { AuthService } from "../services/auth.service.js";
 import { loginSchema, signupSchema } from "../validators/auth.validator.js";
 
@@ -156,6 +156,16 @@ export class WebAuthController {
       if (err instanceof ConflictError) {
         const fieldErrors = err.field ? { [err.field]: err.message } : {};
         res.status(409).render("auth/signup", {
+          title: "CUL - Signup",
+          error: err.message,
+          fieldErrors,
+          values,
+        });
+        return;
+      }
+      if (err instanceof ValidationError) {
+        const fieldErrors = err.field ? { [err.field]: err.message } : {};
+        res.status(400).render("auth/signup", {
           title: "CUL - Signup",
           error: err.message,
           fieldErrors,
