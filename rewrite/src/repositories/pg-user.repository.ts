@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { ConflictError, type CreateUserInput, type User } from "../models/auth.types.js";
 import type { UserRepository } from "./interfaces.js";
 
-interface UserRow {
+export interface UserRow {
   id: string;
   username: string;
   email: string;
@@ -14,7 +14,7 @@ interface UserRow {
   updated_at: Date;
 }
 
-function mapUserRow(row: UserRow): User {
+export function mapUserRow(row: UserRow): User {
   return {
     id: row.id,
     username: row.username,
@@ -108,6 +108,18 @@ export class PgUserRepository implements UserRepository {
        WHERE id = $1
        RETURNING id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at`,
       [userId, now],
+    );
+    return result.rows[0] ? mapUserRow(result.rows[0]) : null;
+  }
+
+  async updatePasswordHash(userId: string, passwordHash: string, now = new Date()): Promise<User | null> {
+    const result = await this.pool.query<UserRow>(
+      `UPDATE users
+       SET password_hash = $2,
+           updated_at = $3
+       WHERE id = $1
+       RETURNING id, username, email, first_name, last_name, password_hash, email_verified_at, created_at, updated_at`,
+      [userId, passwordHash, now],
     );
     return result.rows[0] ? mapUserRow(result.rows[0]) : null;
   }

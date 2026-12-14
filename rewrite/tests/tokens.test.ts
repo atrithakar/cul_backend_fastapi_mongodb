@@ -174,6 +174,7 @@ describe("API & Web Token Routes", () => {
       appBaseUrl: "http://localhost:8000",
       emailFrom: "CUL <no-reply@localhost>",
       emailVerificationTtlMs: 24 * 60 * 60 * 1000,
+      passwordResetTtlMs: 60 * 60 * 1000,
     };
 
     const userRepo = new InMemoryUserRepository();

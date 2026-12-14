@@ -6,6 +6,10 @@
       <p class="subtitle">Signed in as @<%= user.username %></p>
     </header>
 
+    <% if (locals.notice) { %>
+      <div class="alert alert-success" role="status"><%= notice %></div>
+    <% } %>
+
     <dl class="profile-summary">
       <div>
         <dt>Name</dt>
@@ -21,10 +25,13 @@
       </div>
     </dl>
 
-    <form action="/logout" method="post" class="auth-form">
-      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-      <button type="submit" class="btn-secondary">Log Out</button>
-    </form>
+    <div class="profile-actions">
+      <a href="/change-password" class="btn-secondary btn-link">Change Password</a>
+      <form action="/logout" method="post" class="auth-form">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button type="submit" class="btn-secondary">Log Out</button>
+      </form>
+    </div>
   </section>
 </main>
 <%- include("./partials/foot") %>

@@ -4,9 +4,11 @@ import {
   ConflictError,
   type CreateApiTokenInput,
   type CreateEmailVerificationTokenInput,
+  type CreatePasswordResetTokenInput,
   type CreateSessionInput,
   type CreateUserInput,
   type EmailVerificationTokenRecord,
+  type PasswordResetTokenRecord,
   type SessionRecord,
   type User,
 } from "../../src/models/auth.types.js";
@@ -14,11 +16,16 @@ import type {
   ApiTokenRepository,
   ApiTokenWithUser,
   EmailVerificationRepository,
+  PasswordResetRepository,
   SessionRepository,
   SessionWithUser,
   UserRepository,
 } from "../../src/repositories/interfaces.js";
-import type { EmailSender, VerificationEmailPayload } from "../../src/services/email.service.js";
+import type {
+  EmailSender,
+  PasswordResetEmailPayload,
+  VerificationEmailPayload,
+} from "../../src/services/email.service.js";
 
 export class InMemoryUserRepository implements UserRepository {
   private readonly users = new Map<string, User>();
@@ -78,6 +85,14 @@ export class InMemoryUserRepository implements UserRepository {
     user.updatedAt = now;
     return user;
   }
+
+  async updatePasswordHash(userId: string, passwordHash: string, now = new Date()): Promise<User | null> {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    user.passwordHash = passwordHash;
+    user.updatedAt = now;
+    return user;
+  }
 }
 
 export class InMemorySessionRepository implements SessionRepository {
@@ -122,6 +137,14 @@ export class InMemorySessionRepository implements SessionRepository {
 
   async deleteByIdHash(idHash: string): Promise<void> {
     this.sessions.delete(idHash);
+  }
+
+  async deleteAllForUser(userId: string): Promise<void> {
+    for (const [idHash, record] of this.sessions.entries()) {
+      if (record.userId === userId) {
+        this.sessions.delete(idHash);
+      }
+    }
   }
 
   async deleteExpired(now = new Date()): Promise<number> {
@@ -302,10 +325,78 @@ export class InMemoryEmailVerificationRepository implements EmailVerificationRep
   }
 }
 
+export class InMemoryPasswordResetRepository implements PasswordResetRepository {
+  readonly tokens = new Map<string, PasswordResetTokenRecord>();
+
+  constructor(private readonly users: UserRepository) {}
+
+  async create(input: CreatePasswordResetTokenInput): Promise<PasswordResetTokenRecord> {
+    const record: PasswordResetTokenRecord = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      tokenHash: input.tokenHash,
+      expiresAt: input.expiresAt,
+      usedAt: null,
+      createdAt: new Date(),
+    };
+    this.tokens.set(record.id, record);
+    return record;
+  }
+
+  async invalidateUnusedForUser(userId: string): Promise<void> {
+    for (const [id, token] of this.tokens.entries()) {
+      if (token.userId === userId && token.usedAt === null) {
+        this.tokens.delete(id);
+      }
+    }
+  }
+
+  async findValidUserByTokenHash(tokenHash: string, now = new Date()): Promise<User | null> {
+    for (const token of this.tokens.values()) {
+      if (token.tokenHash === tokenHash && token.usedAt === null && token.expiresAt > now) {
+        return this.users.findById(token.userId);
+      }
+    }
+    return null;
+  }
+
+  async consumeToken(tokenHash: string, now = new Date()): Promise<string | null> {
+    for (const token of this.tokens.values()) {
+      if (token.tokenHash === tokenHash && token.usedAt === null && token.expiresAt > now) {
+        token.usedAt = now;
+        return token.userId;
+      }
+    }
+    return null;
+  }
+
+  async deleteExpiredOrOldUsed(
+    now = new Date(),
+    usedRetentionMs = 30 * 24 * 60 * 60 * 1000,
+  ): Promise<number> {
+    const usedCutoff = new Date(now.getTime() - usedRetentionMs);
+    let deleted = 0;
+    for (const [id, token] of this.tokens.entries()) {
+      const expired = token.expiresAt <= now;
+      const oldUsed = token.usedAt !== null && token.usedAt <= usedCutoff;
+      if (expired || oldUsed) {
+        this.tokens.delete(id);
+        deleted += 1;
+      }
+    }
+    return deleted;
+  }
+}
+
 export class InMemoryEmailSender implements EmailSender {
   readonly sent: VerificationEmailPayload[] = [];
+  readonly sentPasswordResets: PasswordResetEmailPayload[] = [];
 
   async sendVerificationEmail(payload: VerificationEmailPayload): Promise<void> {
     this.sent.push(payload);
+  }
+
+  async sendPasswordResetEmail(payload: PasswordResetEmailPayload): Promise<void> {
+    this.sentPasswordResets.push(payload);
   }
 }

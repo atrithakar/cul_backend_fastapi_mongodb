@@ -1,0 +1,115 @@
+name: Deploy rewrite to EC2
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "rewrite/**"
+      - ".github/workflows/deploy-rewrite.yml"
+  workflow_dispatch:
+
+# Queue deploys sequentially so an in-flight DB migration/restart is never cancelled mid-run
+concurrency:
+  group: deploy-ec2-prod
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Typecheck, build & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "rewrite/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix rewrite ci
+
+      - name: Typecheck
+        run: npm --prefix rewrite run typecheck
+
+      - name: Build
+        run: npm --prefix rewrite run build
+
+      - name: Run tests
+        run: npm --prefix rewrite test
+
+  deploy:
+    name: Deploy rewrite/ to EC2
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+      DEPLOY_DIR: /opt/cul/rewrite
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${EC2_HOST}" > ~/.ssh/known_hosts
+          if [[ ! -s ~/.ssh/known_hosts ]]; then
+            echo "ERROR: ssh-keyscan failed to retrieve host key for ${EC2_HOST}"
+            exit 1
+          fi
+
+      - name: Sync rewrite/ to EC2
+        run: |
+          ssh -i ~/.ssh/deploy_key "${EC2_USER}@${EC2_HOST}" "mkdir -p '${DEPLOY_DIR}'"
+          rsync -az --delete \
+            --exclude='.env' \
+            --exclude='.git/' \
+            --exclude='node_modules/' \
+            --exclude='dist/' \
+            --exclude='coverage/' \
+            --exclude='storage/' \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            rewrite/ "${EC2_USER}@${EC2_HOST}:${DEPLOY_DIR}/"
+
+      - name: Build, migrate, restart & verify health on EC2
+        run: |
+          ssh -i ~/.ssh/deploy_key "${EC2_USER}@${EC2_HOST}" bash -s <<'EOF'
+          set -euo pipefail
+          cd /opt/cul/rewrite
+
+          if [[ ! -f .env ]]; then
+            echo "ERROR: /opt/cul/rewrite/.env is missing on the EC2 instance."
+            exit 1
+          fi
+
+          # Stop on failed migrations; compose runs postgres -> migrate -> app -> caddy
+          docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+
+          # Wait up to 60s for the app container HEALTHCHECK (/healthz) to become healthy
+          APP_CID="$(docker compose -f docker-compose.prod.yml ps -q app)"
+          for i in $(seq 1 30); do
+            STATUS="$(docker inspect --format='{{.State.Health.Status}}' "${APP_CID}" 2>/dev/null || echo "starting")"
+            echo "App health check (${i}/30): ${STATUS}"
+            if [[ "${STATUS}" == "healthy" ]]; then
+              break
+            fi
+            if [[ "${STATUS}" == "unhealthy" || "${i}" -eq 30 ]]; then
+              docker compose -f docker-compose.prod.yml logs --tail=50 app migrate
+              exit 1
+            fi
+            sleep 2
+          done
+
+          # Keep disk tidy without throwing away recent build cache layers
+          docker image prune -f
+          docker builder prune -f --filter "until=168h"
+          EOF
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

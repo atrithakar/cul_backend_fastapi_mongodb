@@ -87,6 +87,10 @@ export class PgSessionRepository implements SessionRepository {
     await this.pool.query("DELETE FROM sessions WHERE id = $1", [idHash]);
   }
 
+  async deleteAllForUser(userId: string): Promise<void> {
+    await this.pool.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+  }
+
   async deleteExpired(now = new Date()): Promise<number> {
     const result = await this.pool.query("DELETE FROM sessions WHERE expires_at <= $1", [now]);
     return result.rowCount ?? 0;

@@ -1,4 +1,5 @@
-const form = document.getElementById("signup-form");
+const signupForm = document.getElementById("signup-form");
+const resetPasswordForm = document.getElementById("reset-password-form");
 const clientError = document.getElementById("client-error");
 
 function validatePassword(password, username, email) {
@@ -28,8 +29,22 @@ function validatePassword(password, username, email) {
   return "";
 }
 
-if (form instanceof HTMLFormElement && clientError instanceof HTMLElement) {
-  form.addEventListener("submit", (event) => {
+function showClientError(event, errorMessage) {
+  if (!(clientError instanceof HTMLElement)) {
+    return;
+  }
+  if (errorMessage) {
+    event.preventDefault();
+    clientError.textContent = errorMessage;
+    clientError.classList.remove("hidden");
+  } else {
+    clientError.textContent = "";
+    clientError.classList.add("hidden");
+  }
+}
+
+if (signupForm instanceof HTMLFormElement) {
+  signupForm.addEventListener("submit", (event) => {
     const usernameInput = document.getElementById("username");
     const emailInput = document.getElementById("email");
     const passwordInput = document.getElementById("password");
@@ -48,13 +63,23 @@ if (form instanceof HTMLFormElement && clientError instanceof HTMLElement) {
       errorMessage = validatePassword(password, username, email);
     }
 
-    if (errorMessage) {
-      event.preventDefault();
-      clientError.textContent = errorMessage;
-      clientError.classList.remove("hidden");
-    } else {
-      clientError.textContent = "";
-      clientError.classList.add("hidden");
+    showClientError(event, errorMessage);
+  });
+}
+
+if (resetPasswordForm instanceof HTMLFormElement) {
+  resetPasswordForm.addEventListener("submit", (event) => {
+    const passwordInput = document.getElementById("password");
+    const confirmInput = document.getElementById("confirm_password");
+
+    const password = passwordInput instanceof HTMLInputElement ? passwordInput.value : "";
+    const confirmPassword = confirmInput instanceof HTMLInputElement ? confirmInput.value : "";
+
+    let errorMessage = validatePassword(password, "", "");
+    if (!errorMessage && password !== confirmPassword) {
+      errorMessage = "Passwords do not match.";
     }
+
+    showClientError(event, errorMessage);
   });
 }

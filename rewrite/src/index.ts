@@ -4,6 +4,7 @@ import { loadConfig } from "./config/env.js";
 import { createPool } from "./db/pool.js";
 import { PgApiTokenRepository } from "./repositories/pg-api-token.repository.js";
 import { PgEmailVerificationRepository } from "./repositories/pg-email-verification.repository.js";
+import { PgPasswordResetRepository } from "./repositories/pg-password-reset.repository.js";
 import { PgSessionRepository } from "./repositories/pg-session.repository.js";
 import { PgUserRepository } from "./repositories/pg-user.repository.js";
 import { AuthService } from "./services/auth.service.js";
@@ -33,6 +34,7 @@ export function startServer() {
   const sessionRepo = new PgSessionRepository(pool);
   const tokenRepo = new PgApiTokenRepository(pool);
   const emailVerificationRepo = new PgEmailVerificationRepository(pool);
+  const passwordResetRepo = new PgPasswordResetRepository(pool);
   const passwordService = new Argon2PasswordService();
   void passwordService.warmup().catch((err) => {
     console.error("[startup] Failed to warm up Argon2 dummy hash:", err);
@@ -57,6 +59,12 @@ export function startServer() {
       appBaseUrl: config.appBaseUrl,
       tokenTtlMs: config.emailVerificationTtlMs,
     },
+    {
+      resets: passwordResetRepo,
+      sender: emailSender,
+      appBaseUrl: config.appBaseUrl,
+      tokenTtlMs: config.passwordResetTtlMs,
+    },
   );
   const tokenService = new TokenService(tokenRepo);
 
@@ -65,6 +73,7 @@ export function startServer() {
       await sessionRepo.deleteExpired();
       await tokenRepo.deleteExpiredOrOldRevoked();
       await emailVerificationRepo.deleteExpiredOrOldUsed();
+      await passwordResetRepo.deleteExpiredOrOldUsed();
     } catch (err) {
       console.error("[cleanup] Failed to clean up expired sessions/tokens:", err);
     }

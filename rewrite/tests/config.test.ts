@@ -78,6 +78,7 @@ describe("loadConfig email & SMTP settings", () => {
     expect(devConfig.appBaseUrl).toBe("http://localhost:8000");
     expect(devConfig.smtp).toBeUndefined();
     expect(devConfig.emailVerificationTtlMs).toBe(24 * 60 * 60 * 1000);
+    expect(devConfig.passwordResetTtlMs).toBe(60 * 60 * 1000);
 
     expect(() =>
       loadConfig({

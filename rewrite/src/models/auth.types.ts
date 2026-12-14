@@ -94,6 +94,21 @@ export interface CreateEmailVerificationTokenInput {
   expiresAt: Date;
 }
 
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface CreatePasswordResetTokenInput {
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+}
+
 export class AppError extends Error {
   readonly statusCode: number;
   readonly code: string;

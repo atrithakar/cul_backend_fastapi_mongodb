@@ -47,6 +47,44 @@ export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
   "team",
 ]);
 
+export const emailSchema = z
+  .string()
+  .trim()
+  .min(1, "Email is required")
+  .max(254, "Email must be at most 254 characters")
+  .email("Please enter a valid email address")
+  .transform((val) => val.toLowerCase());
+
+export const strongPasswordSchema = z
+  .string()
+  .min(10, "Password must be 10–128 characters")
+  .max(128, "Password must be 10–128 characters")
+  .regex(/[A-Z]/, "Password must include at least 1 uppercase letter")
+  .regex(/[0-9]/, "Password must include at least 1 number")
+  .regex(/[^A-Za-z0-9\s]/, "Password must include at least 1 special character");
+
+export function checkPasswordPersonalInfo(
+  password: string,
+  identity: { username?: string; email?: string },
+): string | null {
+  const lowerPassword = password.toLowerCase();
+
+  if (
+    identity.username &&
+    identity.username.length >= 4 &&
+    lowerPassword.includes(identity.username.toLowerCase())
+  ) {
+    return "Password must not contain your username";
+  }
+
+  const emailLocalPart = identity.email?.split("@")[0] ?? "";
+  if (emailLocalPart.length >= 4 && lowerPassword.includes(emailLocalPart.toLowerCase())) {
+    return "Password must not contain your email address";
+  }
+
+  return null;
+}
+
 export const signupSchema = z
   .object({
     first_name: z
@@ -60,13 +98,7 @@ export const signupSchema = z
       .max(80, "Last name must be at most 80 characters")
       .optional()
       .default(""),
-    email: z
-      .string()
-      .trim()
-      .min(1, "Email is required")
-      .max(254, "Email must be at most 254 characters")
-      .email("Please enter a valid email address")
-      .transform((val) => val.toLowerCase()),
+    email: emailSchema,
     username: z
       .string()
       .trim()
@@ -86,44 +118,24 @@ export const signupSchema = z
           });
         }
       }),
-    password: z
-      .string()
-      .min(10, "Password must be 10–128 characters")
-      .max(128, "Password must be 10–128 characters")
-      .regex(/[A-Z]/, "Password must include at least 1 uppercase letter")
-      .regex(/[0-9]/, "Password must include at least 1 number")
-      .regex(/[^A-Za-z0-9\s]/, "Password must include at least 1 special character"),
+    password: strongPasswordSchema,
   })
   .superRefine((data, ctx) => {
-    const lowerPassword = data.password.toLowerCase();
-
-    if (data.username.length >= 4 && lowerPassword.includes(data.username.toLowerCase())) {
+    const personalInfoError = checkPasswordPersonalInfo(data.password, {
+      username: data.username,
+      email: data.email,
+    });
+    if (personalInfoError) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["password"],
-        message: "Password must not contain your username",
-      });
-      return;
-    }
-
-    const emailLocalPart = data.email.split("@")[0] ?? "";
-    if (emailLocalPart.length >= 4 && lowerPassword.includes(emailLocalPart.toLowerCase())) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["password"],
-        message: "Password must not contain your email address",
+        message: personalInfoError,
       });
     }
   });
 
 export const loginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, "Email is required")
-    .max(254, "Email must be at most 254 characters")
-    .email("Please enter a valid email address")
-    .transform((val) => val.toLowerCase()),
+  email: emailSchema,
   password: z
     .string()
     .min(1, "Password is required")
@@ -143,16 +155,35 @@ export const createTokenSchema = z.object({
 });
 
 export const resendVerificationSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, "Email is required")
-    .max(254, "Email must be at most 254 characters")
-    .email("Please enter a valid email address")
-    .transform((val) => val.toLowerCase()),
+  email: emailSchema,
 });
+
+export const passwordResetRequestSchema = z.object({
+  email: emailSchema,
+});
+
+export const resetPasswordSchema = z
+  .object({
+    token: z
+      .string()
+      .trim()
+      .regex(/^[0-9a-f]{64}$/i, "This password reset link is invalid or has expired."),
+    password: strongPasswordSchema,
+    confirm_password: z.string().min(1, "Please confirm your new password"),
+  })
+  .superRefine((data, ctx) => {
+    if (data.password !== data.confirm_password) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["confirm_password"],
+        message: "Passwords do not match",
+      });
+    }
+  });
 
 export type SignupFormValues = z.infer<typeof signupSchema>;
 export type LoginFormValues = z.infer<typeof loginSchema>;
 export type CreateTokenFormValues = z.infer<typeof createTokenSchema>;
 export type ResendVerificationFormValues = z.infer<typeof resendVerificationSchema>;
+export type PasswordResetRequestFormValues = z.infer<typeof passwordResetRequestSchema>;
+export type ResetPasswordFormValues = z.infer<typeof resetPasswordSchema>;

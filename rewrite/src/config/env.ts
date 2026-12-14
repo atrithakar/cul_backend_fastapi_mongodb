@@ -61,6 +61,7 @@ const envSchema = z
     SMTP_PASS: z.string().min(1).optional(),
     EMAIL_FROM: z.string().trim().min(1).default("CUL Registry <no-reply@localhost>"),
     EMAIL_VERIFICATION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+    PASSWORD_RESET_TTL_HOURS: z.coerce.number().int().min(1).max(24).default(1),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === "production") {
@@ -133,6 +134,7 @@ export interface AppConfig {
   appBaseUrl: string;
   emailFrom: string;
   emailVerificationTtlMs: number;
+  passwordResetTtlMs: number;
   smtp?: SmtpConfig;
 }
 
@@ -166,6 +168,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     appBaseUrl: (parsed.APP_BASE_URL ?? defaultBaseUrl).replace(/\/+$/, ""),
     emailFrom: parsed.EMAIL_FROM,
     emailVerificationTtlMs: parsed.EMAIL_VERIFICATION_TTL_HOURS * 60 * 60 * 1000,
+    passwordResetTtlMs: parsed.PASSWORD_RESET_TTL_HOURS * 60 * 60 * 1000,
     smtp: parsed.SMTP_HOST
       ? {
           host: parsed.SMTP_HOST,

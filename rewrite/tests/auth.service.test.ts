@@ -12,16 +12,23 @@ import { NoopBreachedPasswordChecker } from "../src/services/pwned-passwords.ser
 import {
   InMemoryEmailSender,
   InMemoryEmailVerificationRepository,
+  InMemoryPasswordResetRepository,
   InMemorySessionRepository,
   InMemoryUserRepository,
 } from "./helpers/memory-repos.js";
 
 function createTestAuthService(
-  options: { sessionTtlMs?: number; verificationTtlMs?: number; withEmail?: boolean } = {},
+  options: {
+    sessionTtlMs?: number;
+    verificationTtlMs?: number;
+    passwordResetTtlMs?: number;
+    withEmail?: boolean;
+  } = {},
 ) {
   const userRepo = new InMemoryUserRepository();
   const sessionRepo = new InMemorySessionRepository(userRepo);
   const verificationRepo = new InMemoryEmailVerificationRepository();
+  const passwordResetRepo = new InMemoryPasswordResetRepository(userRepo);
   const emailSender = new InMemoryEmailSender();
   const passwordService = new Argon2PasswordService();
   const withEmail = options.withEmail ?? true;
@@ -40,8 +47,23 @@ function createTestAuthService(
           tokenTtlMs: options.verificationTtlMs ?? 24 * 60 * 60 * 1000,
         }
       : undefined,
+    withEmail
+      ? {
+          resets: passwordResetRepo,
+          sender: emailSender,
+          appBaseUrl: "http://localhost:8000",
+          tokenTtlMs: options.passwordResetTtlMs ?? 60 * 60 * 1000,
+        }
+      : undefined,
   );
-  return { userRepo, sessionRepo, verificationRepo, emailSender, authService };
+  return {
+    userRepo,
+    sessionRepo,
+    verificationRepo,
+    passwordResetRepo,
+    emailSender,
+    authService,
+  };
 }
 
 function extractVerificationToken(url: string): string {
@@ -292,7 +314,102 @@ describe("AuthService", () => {
       verificationUrl: "http://localhost:8000/verify-email?token=abc",
       expiresHours: 24,
     });
-    expect(logSpy).toHaveBeenCalledTimes(1);
+    await consoleSender.sendPasswordResetEmail({
+      to: "ada@example.com",
+      username: "ada_dev",
+      resetUrl: "http://localhost:8000/reset-password?token=def",
+      expiresHours: 1,
+      mode: "change",
+    });
+    expect(logSpy).toHaveBeenCalledTimes(2);
+    expect(logSpy.mock.calls[1]?.[0]).toContain("Change password");
     logSpy.mockRestore();
+  });
+
+  it("supports unified forgot/change password reset flow, policy enforcement, single-use tokens, and session revocation", async () => {
+    const { emailSender, passwordResetRepo, authService } = createTestAuthService();
+
+    await authService.signup({
+      firstName: "Grace",
+      lastName: "Hopper",
+      username: "ghopper_reset",
+      email: "grace.reset@example.com",
+      password: "Initial!Password123",
+    });
+    await authService.verifyEmail(extractVerificationToken(emailSender.sent[0]!.verificationUrl));
+
+    const existingSession = await authService.login(
+      "grace.reset@example.com",
+      "Initial!Password123",
+    );
+    expect(await authService.authenticateSession(existingSession.rawSessionToken)).not.toBeNull();
+
+    // Unknown email does not emit an email
+    await expect(authService.requestPasswordReset("nobody@example.com", "forgot")).resolves.toBe(
+      true,
+    );
+    expect(emailSender.sentPasswordResets).toHaveLength(0);
+
+    // First reset request (forgot) followed by second (change) invalidates the first token
+    await expect(
+      authService.requestPasswordReset("GRACE.RESET@example.com", "forgot"),
+    ).resolves.toBe(true);
+    await expect(
+      authService.requestPasswordReset("grace.reset@example.com", "change"),
+    ).resolves.toBe(true);
+    expect(emailSender.sentPasswordResets).toHaveLength(2);
+    expect(emailSender.sentPasswordResets[0]!.mode).toBe("forgot");
+    expect(emailSender.sentPasswordResets[1]!.mode).toBe("change");
+
+    const firstToken = extractVerificationToken(emailSender.sentPasswordResets[0]!.resetUrl);
+    const secondToken = extractVerificationToken(emailSender.sentPasswordResets[1]!.resetUrl);
+    expect(firstToken).not.toBe(secondToken);
+    expect(await authService.validatePasswordResetToken(firstToken)).toBe(false);
+    expect(await authService.validatePasswordResetToken(secondToken)).toBe(true);
+
+    // Token hash is stored, never raw token
+    const tokenRows = Array.from(passwordResetRepo.tokens.values());
+    expect(tokenRows).toHaveLength(1);
+    expect(tokenRows[0]!.tokenHash).toBe(hashSessionToken(secondToken));
+
+    // Rejecting a weak/personal password must NOT consume the valid token
+    await expect(
+      authService.resetPassword(secondToken, "Contains!ghopper_reset1"),
+    ).rejects.toThrow(ValidationError);
+    expect(await authService.validatePasswordResetToken(secondToken)).toBe(true);
+
+    // Valid reset updates password, consumes token, and revokes all existing sessions
+    const updatedUser = await authService.resetPassword(secondToken, "Updated!Password456");
+    expect(updatedUser.username).toBe("ghopper_reset");
+    expect(await authService.validatePasswordResetToken(secondToken)).toBe(false);
+    await expect(
+      authService.resetPassword(secondToken, "Another!Password789"),
+    ).rejects.toThrow(ValidationError);
+    expect(await authService.authenticateSession(existingSession.rawSessionToken)).toBeNull();
+
+    // Old password rejected, new password works
+    await expect(
+      authService.login("grace.reset@example.com", "Initial!Password123"),
+    ).rejects.toThrow(UnauthorizedError);
+    const afterLogin = await authService.login("grace.reset@example.com", "Updated!Password456");
+    expect(afterLogin.user.username).toBe("ghopper_reset");
+
+    // Expired token is rejected
+    const expiredSetup = createTestAuthService({ passwordResetTtlMs: -1_000 });
+    await expiredSetup.authService.signup({
+      firstName: "Expired",
+      lastName: "Reset",
+      username: "exp_reset",
+      email: "exp.reset@example.com",
+      password: "Initial!Password123",
+    });
+    await expiredSetup.authService.requestPasswordReset("exp.reset@example.com", "forgot");
+    const expiredToken = extractVerificationToken(
+      expiredSetup.emailSender.sentPasswordResets[0]!.resetUrl,
+    );
+    expect(await expiredSetup.authService.validatePasswordResetToken(expiredToken)).toBe(false);
+    await expect(
+      expiredSetup.authService.resetPassword(expiredToken, "Updated!Password456"),
+    ).rejects.toThrow(ValidationError);
   });
 });

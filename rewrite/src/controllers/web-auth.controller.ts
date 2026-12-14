@@ -1,17 +1,73 @@
 import type { Request, Response } from "express";
 import { SESSION_COOKIE_NAME } from "../middleware/session-auth.js";
 import {
+  type AuthUser,
   ConflictError,
   EmailNotVerifiedError,
   UnauthorizedError,
   ValidationError,
 } from "../models/auth.types.js";
 import type { AuthService } from "../services/auth.service.js";
+import type { PasswordResetMode } from "../services/email.service.js";
 import {
   loginSchema,
+  passwordResetRequestSchema,
   resendVerificationSchema,
+  resetPasswordSchema,
   signupSchema,
 } from "../validators/auth.validator.js";
+
+export interface PasswordResetViewMeta {
+  mode: PasswordResetMode;
+  requestTitle: string;
+  requestHeading: string;
+  requestSubtitle: string;
+  requestAction: string;
+  requestButtonLabel: string;
+  resetTitle: string;
+  resetHeading: string;
+  resetSubtitle: string;
+  resetButtonLabel: string;
+  backHref: string;
+  backLabel: string;
+  lockedEmail: string | null;
+}
+
+export function getPasswordResetViewMeta(authUser?: AuthUser): PasswordResetViewMeta {
+  if (authUser) {
+    return {
+      mode: "change",
+      requestTitle: "CUL - Change Password",
+      requestHeading: "Change Password",
+      requestSubtitle: `We'll send a password change link to your email address (@${authUser.username})`,
+      requestAction: "/change-password",
+      requestButtonLabel: "Send Change Password Email",
+      resetTitle: "CUL - Change Password",
+      resetHeading: "Change Password",
+      resetSubtitle: "Choose a new password for your account",
+      resetButtonLabel: "Change Password",
+      backHref: "/profile",
+      backLabel: "Back to profile",
+      lockedEmail: authUser.email,
+    };
+  }
+
+  return {
+    mode: "forgot",
+    requestTitle: "CUL - Forgot Password",
+    requestHeading: "Forgot Password",
+    requestSubtitle: "Enter your email address to receive a password reset link",
+    requestAction: "/forgot-password",
+    requestButtonLabel: "Send Reset Link",
+    resetTitle: "CUL - Reset Password",
+    resetHeading: "Reset Password",
+    resetSubtitle: "Choose a new password for your account",
+    resetButtonLabel: "Reset Password",
+    backHref: "/login",
+    backLabel: "Back to login",
+    lockedEmail: null,
+  };
+}
 
 function extractFieldErrors(
   issues: { path: PropertyKey[]; message: string }[],
@@ -39,9 +95,12 @@ export class WebAuthController {
   };
 
   showProfile = (req: Request, res: Response): void => {
+    const notice =
+      req.query.password_changed === "1" ? "Your password has been updated." : null;
     res.render("profile", {
       title: "CUL - Profile",
       user: req.authUser,
+      notice,
     });
   };
 
@@ -60,6 +119,8 @@ export class WebAuthController {
         "Account created, but we could not send the verification email. Please resend it below.";
     } else if (req.query.verified === "1") {
       notice = "Email verified! You can now log in.";
+    } else if (req.query.password_reset === "1") {
+      notice = "Password updated! You can now log in with your new password.";
     } else if (req.query.logged_out === "1") {
       notice = "You have been logged out.";
     }
@@ -277,5 +338,178 @@ export class WebAuthController {
         "If an unverified account matches that email, a new verification link has been sent.",
       values: { email: "" },
     });
+  };
+
+  showPasswordResetRequest = (req: Request, res: Response): void => {
+    if (req.authUser && req.path === "/forgot-password") {
+      res.redirect(303, "/change-password");
+      return;
+    }
+    if (!req.authUser && req.path === "/change-password") {
+      res.redirect(303, "/forgot-password");
+      return;
+    }
+
+    const meta = getPasswordResetViewMeta(req.authUser);
+    res.render("auth/password-reset-request", {
+      title: meta.requestTitle,
+      meta,
+      error: null,
+      notice: null,
+      values: { email: meta.lockedEmail ?? "" },
+    });
+  };
+
+  handlePasswordResetRequest = async (req: Request, res: Response): Promise<void> => {
+    const meta = getPasswordResetViewMeta(req.authUser);
+
+    if (req.authUser) {
+      const sent = await this.authService.requestPasswordReset(req.authUser.email, "change");
+      if (!sent) {
+        res.status(500).render("auth/password-reset-request", {
+          title: meta.requestTitle,
+          meta,
+          error: "We could not send the password change email right now. Please try again later.",
+          notice: null,
+          values: { email: req.authUser.email },
+        });
+        return;
+      }
+
+      res.render("auth/password-reset-request", {
+        title: meta.requestTitle,
+        meta,
+        error: null,
+        notice: "We sent a password change link to your email address.",
+        values: { email: req.authUser.email },
+      });
+      return;
+    }
+
+    const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const parsed = passwordResetRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).render("auth/password-reset-request", {
+        title: meta.requestTitle,
+        meta,
+        error: parsed.error.issues[0]?.message ?? "Please enter a valid email address.",
+        notice: null,
+        values: { email: rawEmail },
+      });
+      return;
+    }
+
+    await this.authService.requestPasswordReset(parsed.data.email, "forgot");
+    res.render("auth/password-reset-request", {
+      title: meta.requestTitle,
+      meta,
+      error: null,
+      notice: "If an account matches that email, a password reset link has been sent.",
+      values: { email: "" },
+    });
+  };
+
+  showResetPassword = async (req: Request, res: Response): Promise<void> => {
+    const meta = getPasswordResetViewMeta(req.authUser);
+    const token = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    const isValid = await this.authService.validatePasswordResetToken(token);
+
+    res.status(isValid ? 200 : 400).render("auth/reset-password", {
+      title: meta.resetTitle,
+      meta,
+      token,
+      tokenError: isValid ? null : "This password reset link is invalid or has expired.",
+      error: null,
+      fieldErrors: {},
+    });
+  };
+
+  handleResetPassword = async (req: Request, res: Response): Promise<void> => {
+    const meta = getPasswordResetViewMeta(req.authUser);
+    const rawToken = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+    const parsed = resetPasswordSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      const tokenInvalid = parsed.error.issues.some((issue) => issue.path[0] === "token");
+      if (tokenInvalid) {
+        res.status(400).render("auth/reset-password", {
+          title: meta.resetTitle,
+          meta,
+          token: "",
+          tokenError: "This password reset link is invalid or has expired.",
+          error: null,
+          fieldErrors: {},
+        });
+        return;
+      }
+
+      const fieldErrors = extractFieldErrors(parsed.error.issues);
+      res.status(400).render("auth/reset-password", {
+        title: meta.resetTitle,
+        meta,
+        token: rawToken,
+        tokenError: null,
+        error: parsed.error.issues[0]?.message ?? "Please fix the highlighted fields.",
+        fieldErrors,
+      });
+      return;
+    }
+
+    try {
+      const updatedUser = await this.authService.resetPassword(
+        parsed.data.token,
+        parsed.data.password,
+      );
+
+      if (req.authUser?.id === updatedUser.id) {
+        const rotated = await this.authService.createSessionForUser(updatedUser.id);
+        res.cookie(SESSION_COOKIE_NAME, rotated.rawSessionToken, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: this.cookieSecure,
+          expires: rotated.expiresAt,
+          path: "/",
+        });
+        res.redirect(303, "/profile?password_changed=1");
+        return;
+      }
+
+      if (req.authUser) {
+        await this.authService.logout(req.sessionToken);
+        res.clearCookie(SESSION_COOKIE_NAME, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: this.cookieSecure,
+          path: "/",
+        });
+      }
+
+      res.redirect(303, "/login?password_reset=1");
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        if (err.field === "password") {
+          res.status(400).render("auth/reset-password", {
+            title: meta.resetTitle,
+            meta,
+            token: parsed.data.token,
+            tokenError: null,
+            error: err.message,
+            fieldErrors: { password: err.message },
+          });
+          return;
+        }
+
+        res.status(400).render("auth/reset-password", {
+          title: meta.resetTitle,
+          meta,
+          token: "",
+          tokenError: err.message,
+          error: null,
+          fieldErrors: {},
+        });
+        return;
+      }
+      throw err;
+    }
   };
 }

@@ -1,5 +1,8 @@
 import { Router } from "express";
-import type { WebAuthController } from "../controllers/web-auth.controller.js";
+import {
+  getPasswordResetViewMeta,
+  type WebAuthController,
+} from "../controllers/web-auth.controller.js";
 import { createRateLimiter } from "../middleware/rate-limit.js";
 import { requireWebAuth } from "../middleware/session-auth.js";
 
@@ -8,6 +11,8 @@ export interface AuthRateLimitConfig {
   maxLoginAttempts?: number;
   maxSignupAttempts?: number;
   maxResendAttempts?: number;
+  maxPasswordResetRequests?: number;
+  maxPasswordResetAttempts?: number;
 }
 
 export function createWebAuthRouter(
@@ -68,6 +73,43 @@ export function createWebAuthRouter(
     },
   });
 
+  const passwordResetRequestLimiter = createRateLimiter({
+    keyPrefix: "password-reset-request",
+    windowMs,
+    maxRequests: rateLimitConfig.maxPasswordResetRequests ?? 5,
+    onRateLimited: (req, res) => {
+      const meta = getPasswordResetViewMeta(req.authUser);
+      const email =
+        meta.lockedEmail ??
+        (typeof req.body?.email === "string" ? req.body.email.trim() : "");
+      res.status(429).render("auth/password-reset-request", {
+        title: meta.requestTitle,
+        meta,
+        error: "Too many password reset requests. Please wait a few minutes and try again.",
+        notice: null,
+        values: { email },
+      });
+    },
+  });
+
+  const passwordResetConfirmLimiter = createRateLimiter({
+    keyPrefix: "password-reset-confirm",
+    windowMs,
+    maxRequests: rateLimitConfig.maxPasswordResetAttempts ?? 10,
+    onRateLimited: (req, res) => {
+      const meta = getPasswordResetViewMeta(req.authUser);
+      const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+      res.status(429).render("auth/reset-password", {
+        title: meta.resetTitle,
+        meta,
+        token,
+        tokenError: null,
+        error: "Too many password reset attempts. Please wait a few minutes and try again.",
+        fieldErrors: {},
+      });
+    },
+  });
+
   router.get("/", controller.showHome);
   router.get("/profile", requireWebAuth, controller.showProfile);
   router.get("/login", controller.showLogin);
@@ -77,6 +119,12 @@ export function createWebAuthRouter(
   router.get("/verify-email", controller.verifyEmail);
   router.get("/resend-verification", controller.showResendVerification);
   router.post("/resend-verification", resendLimiter, controller.handleResendVerification);
+  router.get("/forgot-password", controller.showPasswordResetRequest);
+  router.post("/forgot-password", passwordResetRequestLimiter, controller.handlePasswordResetRequest);
+  router.get("/change-password", controller.showPasswordResetRequest);
+  router.post("/change-password", passwordResetRequestLimiter, controller.handlePasswordResetRequest);
+  router.get("/reset-password", controller.showResetPassword);
+  router.post("/reset-password", passwordResetConfirmLimiter, controller.handleResetPassword);
   router.post("/logout", controller.handleLogout);
 
   return router;

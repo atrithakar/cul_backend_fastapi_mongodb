@@ -5,6 +5,7 @@ import { runMigrations } from "../../src/db/migrate.js";
 import { ConflictError } from "../../src/models/auth.types.js";
 import { PgApiTokenRepository } from "../../src/repositories/pg-api-token.repository.js";
 import { PgEmailVerificationRepository } from "../../src/repositories/pg-email-verification.repository.js";
+import { PgPasswordResetRepository } from "../../src/repositories/pg-password-reset.repository.js";
 import { PgSessionRepository } from "../../src/repositories/pg-session.repository.js";
 import { PgUserRepository } from "../../src/repositories/pg-user.repository.js";
 
@@ -24,6 +25,7 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
   let sessionRepo: PgSessionRepository;
   let tokenRepo: PgApiTokenRepository;
   let verificationRepo: PgEmailVerificationRepository;
+  let passwordResetRepo: PgPasswordResetRepository;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: databaseUrlTest });
@@ -38,6 +40,7 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
     sessionRepo = new PgSessionRepository(testPool);
     tokenRepo = new PgApiTokenRepository(testPool);
     verificationRepo = new PgEmailVerificationRepository(testPool);
+    passwordResetRepo = new PgPasswordResetRepository(testPool);
   });
 
   afterAll(async () => {
@@ -54,6 +57,7 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
       "001_auth_schema.sql",
       "002_api_tokens.sql",
       "003_email_verification.sql",
+      "004_password_reset.sql",
     ]);
 
     const second = await runMigrations(testPool);
@@ -249,6 +253,68 @@ describe.skipIf(!databaseUrlTest)("PostgreSQL integration tests", () => {
     expect(verified?.emailVerifiedAt?.getTime()).toBe(now.getTime());
 
     const deleted = await verificationRepo.deleteExpiredOrOldUsed(
+      new Date("2026-07-05T00:00:00Z"),
+    );
+    expect(deleted).toBe(1);
+  });
+
+  it("supports PgPasswordResetRepository, password hash updates, and session bulk revocation", async () => {
+    const user = await userRepo.create({
+      username: "reset_pg_user",
+      email: "reset_pg@example.com",
+      firstName: "Reset",
+      lastName: "User",
+      passwordHash: "$argon2id$v=19$m=19456,t=2,p=1$fake$hash1",
+    });
+
+    const now = new Date("2026-06-01T12:00:00Z");
+    const sess1 = crypto.randomBytes(32).toString("hex");
+    const sess2 = crypto.randomBytes(32).toString("hex");
+    await sessionRepo.create({
+      idHash: sess1,
+      userId: user.id,
+      expiresAt: new Date("2026-06-10T12:00:00Z"),
+    });
+    await sessionRepo.create({
+      idHash: sess2,
+      userId: user.id,
+      expiresAt: new Date("2026-06-10T12:00:00Z"),
+    });
+
+    const resetHash1 = crypto.randomBytes(32).toString("hex");
+    const resetHash2 = crypto.randomBytes(32).toString("hex");
+
+    await passwordResetRepo.create({
+      userId: user.id,
+      tokenHash: resetHash1,
+      expiresAt: new Date("2026-06-01T13:00:00Z"),
+    });
+    await passwordResetRepo.invalidateUnusedForUser(user.id);
+    expect(await passwordResetRepo.findValidUserByTokenHash(resetHash1, now)).toBeNull();
+
+    await passwordResetRepo.create({
+      userId: user.id,
+      tokenHash: resetHash2,
+      expiresAt: new Date("2026-06-01T13:00:00Z"),
+    });
+    const matchedUser = await passwordResetRepo.findValidUserByTokenHash(resetHash2, now);
+    expect(matchedUser?.id).toBe(user.id);
+
+    expect(await passwordResetRepo.consumeToken(resetHash2, now)).toBe(user.id);
+    expect(await passwordResetRepo.consumeToken(resetHash2, now)).toBeNull();
+
+    const updated = await userRepo.updatePasswordHash(
+      user.id,
+      "$argon2id$v=19$m=19456,t=2,p=1$fake$hash2",
+      now,
+    );
+    expect(updated?.passwordHash).toBe("$argon2id$v=19$m=19456,t=2,p=1$fake$hash2");
+
+    await sessionRepo.deleteAllForUser(user.id);
+    expect(await sessionRepo.findValidWithUser(sess1, now)).toBeNull();
+    expect(await sessionRepo.findValidWithUser(sess2, now)).toBeNull();
+
+    const deleted = await passwordResetRepo.deleteExpiredOrOldUsed(
       new Date("2026-07-05T00:00:00Z"),
     );
     expect(deleted).toBe(1);

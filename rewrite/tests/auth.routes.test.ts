@@ -10,6 +10,7 @@ import {
   InMemoryApiTokenRepository,
   InMemoryEmailSender,
   InMemoryEmailVerificationRepository,
+  InMemoryPasswordResetRepository,
   InMemorySessionRepository,
   InMemoryUserRepository,
 } from "./helpers/memory-repos.js";
@@ -54,6 +55,7 @@ describe("Web & API Auth Routes", () => {
   async function startTestServer(
     options: {
       maxLoginAttempts?: number;
+      maxPasswordResetRequests?: number;
       trustProxy?: number | false;
       cookieSecure?: boolean;
     } = {},
@@ -74,12 +76,14 @@ describe("Web & API Auth Routes", () => {
       appBaseUrl: "http://localhost:8000",
       emailFrom: "CUL <no-reply@localhost>",
       emailVerificationTtlMs: 24 * 60 * 60 * 1000,
+      passwordResetTtlMs: 60 * 60 * 1000,
     };
 
     const userRepo = new InMemoryUserRepository();
     const sessionRepo = new InMemorySessionRepository(userRepo);
     const tokenRepo = new InMemoryApiTokenRepository(userRepo);
     const verificationRepo = new InMemoryEmailVerificationRepository();
+    const passwordResetRepo = new InMemoryPasswordResetRepository(userRepo);
     const emailSender = new InMemoryEmailSender();
     const passwordService = new Argon2PasswordService();
     const authService = new AuthService(
@@ -94,6 +98,12 @@ describe("Web & API Auth Routes", () => {
         appBaseUrl: config.appBaseUrl,
         tokenTtlMs: config.emailVerificationTtlMs,
       },
+      {
+        resets: passwordResetRepo,
+        sender: emailSender,
+        appBaseUrl: config.appBaseUrl,
+        tokenTtlMs: config.passwordResetTtlMs,
+      },
     );
     const tokenService = new TokenService(tokenRepo);
 
@@ -101,7 +111,12 @@ describe("Web & API Auth Routes", () => {
       config,
       authService,
       tokenService,
-      rateLimitConfig: { windowMs: 60_000, maxLoginAttempts, maxSignupAttempts: 10 },
+      rateLimitConfig: {
+        windowMs: 60_000,
+        maxLoginAttempts,
+        maxSignupAttempts: 10,
+        maxPasswordResetRequests: options.maxPasswordResetRequests ?? 5,
+      },
     });
 
     const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
@@ -640,6 +655,7 @@ describe("Web & API Auth Routes", () => {
       appBaseUrl: "http://localhost:8000",
       emailFrom: "CUL <no-reply@localhost>",
       emailVerificationTtlMs: 24 * 60 * 60 * 1000,
+      passwordResetTtlMs: 60 * 60 * 1000,
     };
     const userRepo = new InMemoryUserRepository();
     const failingApp = createApp({
@@ -670,5 +686,253 @@ describe("Web & API Auth Routes", () => {
     );
     expect(failRes.status).toBe(503);
     expect(await failRes.json()).toEqual({ status: "unavailable" });
+  });
+
+  it("supports unified forgot-password (logged out) and change-password (logged in) flows", async () => {
+    const { baseUrl, emailSender } = await startTestServer({ maxPasswordResetRequests: 10 });
+
+    // Sign up and verify a user
+    const signupPage = await fetch(`${baseUrl}/signup`);
+    const signupCookies = new Map<string, string>();
+    let cookieHeader = mergeCookies(signupCookies, signupPage.headers.getSetCookie());
+    const signupCsrf = extractCsrfToken(await signupPage.text());
+
+    await fetch(`${baseUrl}/signup`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: cookieHeader },
+      body: new URLSearchParams({
+        _csrf: signupCsrf,
+        first_name: "Ada",
+        last_name: "Lovelace",
+        email: "ada.flow@example.com",
+        username: "ada_flow",
+        password: "Initial!Password123",
+      }),
+    });
+
+    const verifyUrl = new URL(emailSender.sent[0]!.verificationUrl);
+    await fetch(`${baseUrl}${verifyUrl.pathname}${verifyUrl.search}`, { redirect: "manual" });
+
+    // 1. Logged out: /change-password redirects to /forgot-password, /login links to it
+    const loginHtml = await (await fetch(`${baseUrl}/login`)).text();
+    expect(loginHtml).toContain('href="/forgot-password"');
+
+    const anonChangeRes = await fetch(`${baseUrl}/change-password`, { redirect: "manual" });
+    expect(anonChangeRes.status).toBe(303);
+    expect(anonChangeRes.headers.get("location")).toBe("/forgot-password");
+
+    const forgotPage = await fetch(`${baseUrl}/forgot-password`);
+    expect(forgotPage.status).toBe(200);
+    const anonCookies = new Map<string, string>();
+    const anonCookieHeader = mergeCookies(anonCookies, forgotPage.headers.getSetCookie());
+    const forgotHtml = await forgotPage.text();
+    expect(forgotHtml).toContain("<h1>Forgot Password</h1>");
+    expect(forgotHtml).toContain('action="/forgot-password"');
+    const forgotCsrf = extractCsrfToken(forgotHtml);
+
+    // Submit forgot-password form
+    const forgotPost = await fetch(`${baseUrl}/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: anonCookieHeader },
+      body: new URLSearchParams({
+        _csrf: forgotCsrf,
+        email: "ada.flow@example.com",
+      }),
+    });
+    expect(forgotPost.status).toBe(200);
+    expect(await forgotPost.text()).toContain(
+      "If an account matches that email, a password reset link has been sent.",
+    );
+    expect(emailSender.sentPasswordResets).toHaveLength(1);
+    expect(emailSender.sentPasswordResets[0]!.mode).toBe("forgot");
+
+    // Open reset link while logged out -> Reset Password UI
+    const resetUrl1 = new URL(emailSender.sentPasswordResets[0]!.resetUrl);
+    const resetPage1 = await fetch(`${baseUrl}${resetUrl1.pathname}${resetUrl1.search}`);
+    expect(resetPage1.status).toBe(200);
+    const resetCookieHeader1 = mergeCookies(
+      new Map<string, string>(),
+      resetPage1.headers.getSetCookie(),
+    );
+    const resetHtml1 = await resetPage1.text();
+    expect(resetHtml1).toContain("<h1>Reset Password</h1>");
+    const resetCsrf1 = extractCsrfToken(resetHtml1);
+    const resetToken1 = resetUrl1.searchParams.get("token") ?? "";
+
+    // Mismatched passwords return 400 without burning the token
+    const mismatchRes = await fetch(`${baseUrl}/reset-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: resetCookieHeader1 },
+      body: new URLSearchParams({
+        _csrf: resetCsrf1,
+        token: resetToken1,
+        password: "Reset!Password456",
+        confirm_password: "Different!Password456",
+      }),
+    });
+    expect(mismatchRes.status).toBe(400);
+    expect(await mismatchRes.text()).toContain("Passwords do not match");
+
+    // Valid reset completes and redirects to /login?password_reset=1
+    const resetOkRes = await fetch(`${baseUrl}/reset-password`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: resetCookieHeader1 },
+      body: new URLSearchParams({
+        _csrf: resetCsrf1,
+        token: resetToken1,
+        password: "Reset!Password456",
+        confirm_password: "Reset!Password456",
+      }),
+    });
+    expect(resetOkRes.status).toBe(303);
+    expect(resetOkRes.headers.get("location")).toBe("/login?password_reset=1");
+
+    const postResetLoginPage = await fetch(`${baseUrl}/login?password_reset=1`);
+    expect(await postResetLoginPage.text()).toContain(
+      "Password updated! You can now log in with your new password.",
+    );
+
+    // 2. Log in with the new password and test the "Change Password" cosmetic flow
+    const jar1 = new Map<string, string>();
+    const loginGet1 = await fetch(`${baseUrl}/login`);
+    let c1 = mergeCookies(jar1, loginGet1.headers.getSetCookie());
+    const csrf1 = extractCsrfToken(await loginGet1.text());
+
+    const loginPost1 = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: c1 },
+      body: new URLSearchParams({
+        _csrf: csrf1,
+        email: "ada.flow@example.com",
+        password: "Reset!Password456",
+      }),
+    });
+    expect(loginPost1.status).toBe(303);
+    c1 = mergeCookies(jar1, loginPost1.headers.getSetCookie());
+
+    // Create a second session (jar2) to verify other sessions are revoked after password change
+    const jar2 = new Map<string, string>();
+    const loginGet2 = await fetch(`${baseUrl}/login`);
+    let c2 = mergeCookies(jar2, loginGet2.headers.getSetCookie());
+    const csrf2 = extractCsrfToken(await loginGet2.text());
+    const loginPost2 = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: c2 },
+      body: new URLSearchParams({
+        _csrf: csrf2,
+        email: "ada.flow@example.com",
+        password: "Reset!Password456",
+      }),
+    });
+    expect(loginPost2.status).toBe(303);
+    c2 = mergeCookies(jar2, loginPost2.headers.getSetCookie());
+
+    // /profile has Change Password link; /forgot-password redirects to /change-password when logged in
+    const profileRes = await fetch(`${baseUrl}/profile`, { headers: { cookie: c1 } });
+    expect(await profileRes.text()).toContain('href="/change-password"');
+
+    const authForgotRes = await fetch(`${baseUrl}/forgot-password`, {
+      redirect: "manual",
+      headers: { cookie: c1 },
+    });
+    expect(authForgotRes.status).toBe(303);
+    expect(authForgotRes.headers.get("location")).toBe("/change-password");
+
+    const changePage = await fetch(`${baseUrl}/change-password`, { headers: { cookie: c1 } });
+    expect(changePage.status).toBe(200);
+    c1 = mergeCookies(jar1, changePage.headers.getSetCookie());
+    const changeHtml = await changePage.text();
+    expect(changeHtml).toContain("<h1>Change Password</h1>");
+    expect(changeHtml).toContain('action="/change-password"');
+    expect(changeHtml).toContain("ada.flow@example.com");
+    expect(changeHtml).toContain("readonly");
+    const changeCsrf = extractCsrfToken(changeHtml);
+
+    // Even if email in POST body is tampered, server sends to authenticated user's email
+    const changePost = await fetch(`${baseUrl}/change-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: c1 },
+      body: new URLSearchParams({
+        _csrf: changeCsrf,
+        email: "other.user@example.com",
+      }),
+    });
+    expect(changePost.status).toBe(200);
+    expect(await changePost.text()).toContain(
+      "We sent a password change link to your email address.",
+    );
+    expect(emailSender.sentPasswordResets).toHaveLength(2);
+    expect(emailSender.sentPasswordResets[1]!.mode).toBe("change");
+    expect(emailSender.sentPasswordResets[1]!.to).toBe("ada.flow@example.com");
+
+    // Open reset link while logged in -> renders "Change Password" cosmetically
+    const resetUrl2 = new URL(emailSender.sentPasswordResets[1]!.resetUrl);
+    const resetPage2 = await fetch(`${baseUrl}${resetUrl2.pathname}${resetUrl2.search}`, {
+      headers: { cookie: c1 },
+    });
+    expect(resetPage2.status).toBe(200);
+    c1 = mergeCookies(jar1, resetPage2.headers.getSetCookie());
+    const resetHtml2 = await resetPage2.text();
+    expect(resetHtml2).toContain("<h1>Change Password</h1>");
+    const resetCsrf2 = extractCsrfToken(resetHtml2);
+
+    const oldSessionCookieValue = jar1.get("cul_session");
+    const changeOk = await fetch(`${baseUrl}/reset-password`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: c1 },
+      body: new URLSearchParams({
+        _csrf: resetCsrf2,
+        token: resetUrl2.searchParams.get("token") ?? "",
+        password: "Final!Password789",
+        confirm_password: "Final!Password789",
+      }),
+    });
+    expect(changeOk.status).toBe(303);
+    expect(changeOk.headers.get("location")).toBe("/profile?password_changed=1");
+    c1 = mergeCookies(jar1, changeOk.headers.getSetCookie());
+    expect(jar1.get("cul_session")).not.toBe(oldSessionCookieValue);
+
+    // Rotated session stays logged in on /profile with update notice
+    const profileAfter = await fetch(`${baseUrl}/profile?password_changed=1`, {
+      headers: { cookie: c1 },
+    });
+    expect(profileAfter.status).toBe(200);
+    expect(await profileAfter.text()).toContain("Your password has been updated.");
+
+    // Previous second session (jar2) was revoked
+    const otherSessionProfile = await fetch(`${baseUrl}/profile`, {
+      redirect: "manual",
+      headers: { cookie: c2 },
+    });
+    expect(otherSessionProfile.status).toBe(303);
+    expect(otherSessionProfile.headers.get("location")).toBe("/login");
+
+    // Rate limit shares bucket across /forgot-password and /change-password
+    const limitedServer = await startTestServer({ maxPasswordResetRequests: 2 });
+    const rlPage = await fetch(`${limitedServer.baseUrl}/forgot-password`);
+    const rlCookie = mergeCookies(new Map<string, string>(), rlPage.headers.getSetCookie());
+    const rlCsrf = extractCsrfToken(await rlPage.text());
+
+    await fetch(`${limitedServer.baseUrl}/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: rlCookie },
+      body: new URLSearchParams({ _csrf: rlCsrf, email: "one@example.com" }),
+    });
+    await fetch(`${limitedServer.baseUrl}/change-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: rlCookie },
+      body: new URLSearchParams({ _csrf: rlCsrf, email: "two@example.com" }),
+    });
+    const thirdRes = await fetch(`${limitedServer.baseUrl}/forgot-password`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: rlCookie },
+      body: new URLSearchParams({ _csrf: rlCsrf, email: "three@example.com" }),
+    });
+    expect(thirdRes.status).toBe(429);
   });
 });
